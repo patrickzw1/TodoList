@@ -2,16 +2,41 @@ use crate::*;
 use rmcp::schemars;
 use std::collections::HashSet;
 
+pub(crate) const MAX_BATCH_TASKS: usize = 50;
+pub(crate) const MAX_BATCH_PROJECTS: usize = 20;
+const MAX_CHECKLIST_EDITS: usize = 50;
+const MAX_DEPENDENCY_EDITS: usize = 50;
+const MAX_DESCRIPTION_EDIT_BYTES: usize = 64 * 1024;
+const LOCAL_RETRY_FIELDS: &[&str] = &[
+    "description_edit",
+    "subtask_edits",
+    "criterion_edits",
+    "dependency_edits",
+    "tags_add",
+    "tags_remove",
+];
+
 #[derive(Debug, Clone, Default, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct LocalEdits {
+    /// Edit the current description. Do not also supply description.
     pub description_edit: Option<DescriptionEdit>,
+    /// Edit existing items by stable ID. Do not also supply subtasks.
+    #[schemars(length(max = MAX_CHECKLIST_EDITS))]
     pub subtask_edits: Option<Vec<ItemEdit>>,
+    /// Edit existing items by stable ID. Do not also supply acceptance_criteria.
+    #[schemars(length(max = MAX_CHECKLIST_EDITS))]
     pub criterion_edits: Option<Vec<ItemEdit>>,
+    /// Edit dependencies by exact text. Do not also supply dependencies.
+    #[schemars(length(max = MAX_DEPENDENCY_EDITS))]
     pub dependency_edits: Option<Vec<DependencyEdit>>,
+    /// Add to current tags. May be combined with tags_remove, but not tags.
     pub tags_add: Option<Vec<String>>,
+    /// Remove exact tag values. Do not also supply tags.
     pub tags_remove: Option<Vec<String>>,
+    /// Destination project ID, if moving the task.
     pub project_id: Option<String>,
+    /// Archive or restore the task. Archiving clears its pin.
     pub archived: Option<bool>,
 }
 impl LocalEdits {
@@ -34,10 +59,20 @@ pub enum DescriptionAction {
 }
 #[derive(Debug, Clone, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = description_edit_contract)]
 pub struct DescriptionEdit {
     pub action: DescriptionAction,
+    #[schemars(extend("description" = format!("Insert or replacement text up to {MAX_DESCRIPTION_EDIT_BYTES} UTF-8 bytes. Omission acts as empty text.")))]
     pub text: Option<String>,
+    /// Required for replace/delete. Exact old text must occur once, counting overlapping occurrences.
     pub old: Option<String>,
+}
+fn description_edit_contract(schema: &mut schemars::Schema) {
+    schema.insert("if".into(), json!({"properties":{"action":{"enum":[DescriptionAction::Replace, DescriptionAction::Delete]}}}));
+    schema.insert(
+        "then".into(),
+        present("old", json!({"type":"string", "minLength":1})),
+    );
 }
 #[derive(Debug, Clone, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -49,11 +84,28 @@ pub enum ItemAction {
 }
 #[derive(Debug, Clone, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = item_edit_contract)]
 pub struct ItemEdit {
     pub action: ItemAction,
+    /// Required beyond add. Use an existing item ID for rename, set_completed or remove.
     pub item_id: Option<String>,
+    /// Nonblank title required for add and rename.
     pub title: Option<String>,
+    /// Required for set_completed. Defaults to false for a new item.
     pub completed: Option<bool>,
+}
+fn item_edit_contract(schema: &mut schemars::Schema) {
+    schema.insert(
+        "allOf".into(),
+        json!([
+            {"if":{"properties":{"action":{"const":ItemAction::Add}}},
+             "else":present("item_id", json!({"type":"string"}))},
+            {"if":{"properties":{"action":{"enum":[ItemAction::Add, ItemAction::Rename]}}},
+             "then":present("title", json!({"type":"string", "minLength":1}))},
+            {"if":{"properties":{"action":{"const":ItemAction::SetCompleted}}},
+             "then":present("completed", json!({"type":"boolean"}))}
+        ]),
+    );
 }
 #[derive(Debug, Clone, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -64,26 +116,119 @@ pub enum DependencyAction {
 }
 #[derive(Debug, Clone, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = dependency_edit_contract)]
 pub struct DependencyEdit {
     pub action: DependencyAction,
+    /// Required for replace and remove. Identifies exactly one existing dependency by text.
     pub old: Option<String>,
+    /// Nonblank dependency text required for add and replace.
     pub text: Option<String>,
 }
+fn dependency_edit_contract(schema: &mut schemars::Schema) {
+    schema.insert("allOf".into(), json!([
+        {"if":{"properties":{"action":{"enum":[DependencyAction::Replace, DependencyAction::Remove]}}},
+         "then":present("old", json!({"type":"string"}))},
+        {"if":{"properties":{"action":{"enum":[DependencyAction::Add, DependencyAction::Replace]}}},
+         "then":present("text", json!({"type":"string", "minLength":1}))}
+    ]));
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize, schemars::JsonSchema)]
+#[schemars(extend("anyOf" = [
+    present("name", json!({"type":"string", "minLength":1})),
+    present("color", json!({"type":"string", "minLength":1}))
+]))]
 pub struct ProjectEdit {
     pub project_id: String,
+    /// Nonblank unique project name if changing it. Supply name or color.
     pub name: Option<String>,
+    /// #RGB or #RRGGBB if changing the color. Supply name or color.
     pub color: Option<String>,
 }
 #[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
+#[schemars(transform = batch_contract)]
 pub struct BatchInput {
+    #[schemars(extend("description" = retry_key_description("Required retry key for the entire batch.")))]
     pub request_id: String,
+    /// Required for a batch containing projects. If supplied, must match the current workspace version.
+    #[schemars(range(max = MAX_SAFE_INTEGER))]
     pub expected_workspace_version: Option<u64>,
+    /// Explicit versioned edits with distinct task IDs. Provide at least one task or project edit.
     #[serde(default)]
+    #[schemars(length(max = MAX_BATCH_TASKS))]
     pub tasks: Vec<UpdateTaskInput>,
+    /// Explicit project edits with distinct project IDs. Provide at least one task or project edit.
     #[serde(default)]
+    #[schemars(length(max = MAX_BATCH_PROJECTS))]
     pub projects: Vec<ProjectEdit>,
 }
+
+fn batch_contract(schema: &mut schemars::Schema) {
+    let projects = present("projects", json!({"minItems":1}));
+    schema.insert(
+        "anyOf".into(),
+        json!([present("tasks", json!({"minItems":1})), projects]),
+    );
+    schema.insert("if".into(), projects);
+    schema.insert(
+        "then".into(),
+        present("expected_workspace_version", json!({"type":"integer"})),
+    );
+}
+
+fn non_null(field: &str) -> serde_json::Value {
+    present(field, json!({"not":{"type":"null"}}))
+}
+
+pub(crate) fn task_edit_contract(schema: &mut schemars::Schema) {
+    let replacements = [
+        ("description", "description_edit"),
+        ("subtasks", "subtask_edits"),
+        ("acceptance_criteria", "criterion_edits"),
+        ("dependencies", "dependency_edits"),
+        ("tags", "tags_add"),
+        ("tags", "tags_remove"),
+    ];
+    schema.insert(
+        "allOf".into(),
+        json!(replacements
+            .map(|(whole, edits)| { json!({"not":{"allOf":[non_null(whole), non_null(edits)]}}) })),
+    );
+    let whole_fields = [
+        "title",
+        "description",
+        "status",
+        "priority",
+        "due_date",
+        "tags",
+        "subtasks",
+        "acceptance_criteria",
+        "dependencies",
+        "project_id",
+        "archived",
+    ];
+    schema.insert(
+        "anyOf".into(),
+        json!(whole_fields
+            .into_iter()
+            .chain(LOCAL_RETRY_FIELDS.iter().copied())
+            .map(non_null)
+            .collect::<Vec<_>>()),
+    );
+}
+
+pub(crate) fn standalone_update_schema() -> Arc<rmcp::model::JsonObject> {
+    let mut root = rmcp::handler::server::common::schema_for_input::<UpdateTaskInput>()
+        .expect("task input schema");
+    let schema = Arc::make_mut(&mut root);
+    schema.insert("if".into(), json!({"anyOf":LOCAL_RETRY_FIELDS.iter().map(|field| non_null(field)).collect::<Vec<_>>() }));
+    schema.insert(
+        "then".into(),
+        present("request_id", json!({"type":"string", "minLength":1})),
+    );
+    root
+}
+
 fn required_text(value: Option<&str>) -> Result<String, String> {
     let v = value.unwrap_or("").trim();
     if v.is_empty() {
@@ -110,7 +255,7 @@ fn unique_occurrence(text: &str, old: &str) -> Result<(), String> {
 }
 fn edit_description(current: &str, edit: &DescriptionEdit) -> Result<String, String> {
     let text = edit.text.as_deref().unwrap_or("");
-    if text.len() > 65536 {
+    if text.len() > MAX_DESCRIPTION_EDIT_BYTES {
         return Err("description edit text exceeds 64 KiB".into());
     }
     match edit.action {
@@ -135,8 +280,10 @@ fn item_edits(
     items: &mut Vec<Subtask>,
     edits: &[ItemEdit],
 ) -> Result<Vec<serde_json::Value>, String> {
-    if edits.len() > 50 {
-        return Err("at most 50 checklist edits".into());
+    if edits.len() > MAX_CHECKLIST_EDITS {
+        return Err(format!(
+            "at most {MAX_CHECKLIST_EDITS} checklist edits per list"
+        ));
     }
     let mut result = Vec::new();
     for edit in edits {
@@ -306,8 +453,8 @@ pub fn apply(
         changed = true;
     }
     if let Some(edits) = &input.edits.dependency_edits {
-        if edits.len() > 50 {
-            return Err("at most 50 dependency edits".into());
+        if edits.len() > MAX_DEPENDENCY_EDITS {
+            return Err(format!("at most {MAX_DEPENDENCY_EDITS} dependency edits"));
         }
         for edit in edits {
             match edit.action {
@@ -387,16 +534,20 @@ pub fn batch(
     input: &BatchInput,
     client: AiClient,
 ) -> Result<serde_json::Value, String> {
-    if input.tasks.len() > 50
-        || input.projects.len() > 20
+    if input.tasks.len() > MAX_BATCH_TASKS
+        || input.projects.len() > MAX_BATCH_PROJECTS
         || (input.tasks.is_empty() && input.projects.is_empty())
     {
-        return Err("batch requires 1..50 tasks and/or 1..20 projects".into());
+        return Err(format!(
+            "batch requires 1..{MAX_BATCH_TASKS} tasks and/or 1..{MAX_BATCH_PROJECTS} projects"
+        ));
     }
-    if (!input.projects.is_empty() && input.expected_workspace_version.is_none())
-        || input
-            .expected_workspace_version
-            .is_some_and(|v| v != workspace.version)
+    if !input.projects.is_empty() && input.expected_workspace_version.is_none() {
+        return Err("workspace_version_conflict: expected_workspace_version is required for project edits; read workspace_info".into());
+    }
+    if input
+        .expected_workspace_version
+        .is_some_and(|v| v != workspace.version)
     {
         return Err("workspace_version_conflict: re-read workspace version".into());
     }

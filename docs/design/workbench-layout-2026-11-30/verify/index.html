@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>暖黄工作台 · 产品验收</title>
+  <link rel="stylesheet" href="../../design.css">
+  <style>
+    .pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-bottom: 24px; }
+    .pair figure { min-width: 0; margin: 0; }
+    .pair img { display: block; width: 100%; border: 1px solid #d5d1c2; }
+    .pair figcaption { padding: 5px 0; }
+    @media (max-width: 700px) { .pair { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <p><a href="../index.html">返回方案二</a></p>
+    <h1>暖黄工作台产品验收</h1>
+    <p>Edge 158 · 合成项目「山径地图」· 视口与截图均为 DPR 1。每对截图来自同一尺寸、同一组任务和同一详情状态，可点击看原尺寸。</p>
+    <p><a href="../images/02-refined.png">细化视觉原图</a> · <a href="../todolist-folio-interactive.html">交互基准</a> · <a href="browser-results.json">浏览器断言结果</a></p>
+  </header>
+  <section>
+    <h2>1360 × 820</h2>
+    <div class="pair">
+      <figure><a href="images/reference-1360-closed.png"><img src="images/reference-1360-closed.png" alt="1360 样稿，关闭详情" loading="lazy"></a><figcaption>样稿 · 列表铺满</figcaption></figure>
+      <figure><a href="images/app-1360-closed.png"><img src="images/app-1360-closed.png" alt="1360 产品，关闭详情" loading="lazy"></a><figcaption>产品 · 列表铺满</figcaption></figure>
+      <figure><a href="images/reference-1360-open.png"><img src="images/reference-1360-open.png" alt="1360 样稿，打开详情" loading="lazy"></a><figcaption>样稿 · 并排详情</figcaption></figure>
+      <figure><a href="images/app-1360-open.png"><img src="images/app-1360-open.png" alt="1360 产品，打开详情" loading="lazy"></a><figcaption>产品 · 884 px 列表区域 / 476 px 详情</figcaption></figure>
+    </div>
+    <p>任务编辑 · <a href="images/reference-1360-editor.png">样稿</a> / <a href="images/app-1360-editor.png">产品</a></p>
+  </section>
+  <section>
+    <h2>960 × 640</h2>
+    <div class="pair">
+      <figure><a href="images/reference-960-closed.png"><img src="images/reference-960-closed.png" alt="960 样稿，关闭详情" loading="lazy"></a><figcaption>样稿 · 列表铺满</figcaption></figure>
+      <figure><a href="images/app-960-closed.png"><img src="images/app-960-closed.png" alt="960 产品，关闭详情" loading="lazy"></a><figcaption>产品 · 列表铺满</figcaption></figure>
+      <figure><a href="images/reference-960-open.png"><img src="images/reference-960-open.png" alt="960 样稿，打开详情" loading="lazy"></a><figcaption>样稿 · 并排详情</figcaption></figure>
+      <figure><a href="images/app-960-open.png"><img src="images/app-960-open.png" alt="960 产品，打开详情" loading="lazy"></a><figcaption>产品 · 约 595 px 列表区域 / 365 px 详情</figcaption></figure>
+      <figure><a href="images/reference-960-editor.png"><img src="images/reference-960-editor.png" alt="960 样稿，编辑任务标题获焦" loading="lazy"></a><figcaption>样稿 · 编辑标题与输入焦点</figcaption></figure>
+      <figure><a href="images/app-960-editor.png"><img src="images/app-960-editor.png" alt="960 产品，编辑任务标题获焦" loading="lazy"></a><figcaption>产品 · 完整编辑字段与固定保存区</figcaption></figure>
+    </div>
+    <p><a href="images/960-focused-comparison.png">放大对照 · 选中行、进度、日期、置顶与详情</a></p>
+  </section>
+  <section>
+    <h2>其它产品状态</h2>
+    <p><a href="images/app-960-full-ring.png">子任务全勾的空心满环</a> · <a href="images/app-960-long-detail.png">长文本与托管文件</a> · <a href="images/app-960-board.png">看板</a> · <a href="images/app-960-integration.png">连接与权限</a> · <a href="images/app-960-settings.png">设置与版本</a> · <a href="images/app-360-sticky.png">便签</a></p>
+    <p>测试使用正常 React 页面入口和隔离的浏览器存储，覆盖列表与看板拖动、归档与恢复、已归档任务删除确认、筛选与排序、新建任务和项目、项目编辑、保存、完成门槛以及菜单与对话框焦点。</p>
+    <p>产品画面包含真实的日期语义、项目与工作区入口、已有表单字段和文件操作。验收覆盖浏览器渲染与前端行为。Windows 原生便签窗口和安装后的真实客户端连接仍属桌面验收。</p>
+  </section>
+</main>
+</body>
+</html>

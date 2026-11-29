@@ -95,15 +95,16 @@ test("sticky layout fills a resized viewport without changing its native window 
   assert.match(styles, /body:has\(\.sticky-window\) \{[^}]*background: #fffef8;/);
 });
 
-test("task detail leaves wheel delivery on the exposed workspace while blocking outside pointer actions", async () => {
-  const app = await readFile(new URL("../src/App.tsx", import.meta.url), "utf8");
-  assert.doesNotMatch(app, /detail-backdrop/);
-  assert.match(app, /onPointerDownCapture=\{beginOutsideDetailInteraction\}/);
-  assert.match(app, /onPointerUpCapture=\{endOutsideDetailInteraction\}/);
-  assert.match(app, /onPointerCancelCapture=\{\(event\) => endOutsideDetailInteraction\(event, true\)\}/);
-  assert.match(app, /onClickCapture=\{handleOutsideDetailClick\}/);
-  assert.match(app, /target\.closest\("\.detail-panel, \.image-viewer, \.modal-backdrop, \.date-picker-popover, \.date-picker-dismiss-layer"\)/);
-  assert.match(app, /if \(event\.pointerType === "mouse"\) event\.preventDefault\(\)/);
+test("split detail leaves the adjacent workspace interactive and full-width detail makes it inert", async () => {
+  const [app, styles] = await Promise.all([
+    readFile(new URL("../src/App.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../src/styles.css", import.meta.url), "utf8"),
+  ]);
+  assert.match(app, /const listHidden = detailVisible && detailExpanded/);
+  assert.match(app, /<main className="workspace-panel" inert=\{listHidden\}>/);
+  assert.match(styles, /\.workbench-layout\.has-detail \{[^}]*grid-template-columns: minmax\(0, 1fr\) clamp/);
+  assert.match(styles, /\.detail-expanded > \.workspace-panel \{[^}]*visibility: hidden/);
+  assert.doesNotMatch(app, /detail-backdrop|OutsideDetailInteraction|handleOutsideDetailClick/);
   assert.doesNotMatch(app, /onWheel|WheelEvent|dispatchEvent\([^)]*wheel/i);
 });
 

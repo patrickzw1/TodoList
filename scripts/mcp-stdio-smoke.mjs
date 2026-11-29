@@ -109,7 +109,7 @@ try {
   });
   const initialized = await waitFor(1);
   if (initialized.error) throw new Error(JSON.stringify(initialized.error));
-  for (const capability of ["compact", "read_task_file", "untrusted", "requiresFullSync", "request_id"]) {
+  for (const capability of ["tool schemas", "workspace_info", "untrusted", "request_id"]) {
     if (!initialized.result.instructions?.includes(capability)) throw new Error(`Missing MCP capability guidance: ${capability}`);
   }
 
@@ -124,8 +124,8 @@ try {
     throw new Error(`Unexpected tools: ${toolNames.join(", ")}`);
   }
   const tools = new Map(listed.result.tools.map((tool) => [tool.name, tool]));
-  if (!tools.get("get_task")?.description?.includes("sections")) throw new Error("File metadata is not documented in get_task");
-  if (!tools.get("list_tasks")?.description?.includes("compact")) throw new Error("Managed copy paths are not documented in list_tasks");
+  if (!tools.get("get_task")?.inputSchema?.properties?.sections) throw new Error("Section selection is not declared in get_task");
+  if (tools.get("list_tasks")?.inputSchema?.properties?.projection?.default !== "compact") throw new Error("List projection does not declare its compact default");
   if (!tools.get("get_task_activity")?.description?.includes("newest entries first")) throw new Error("History ordering is not documented in get_task_activity");
   const historyLimitSchema = tools.get("get_task_activity")?.inputSchema?.properties?.limit;
   if (historyLimitSchema?.minimum !== 1 || historyLimitSchema?.maximum !== 50) throw new Error("History limit schema is not bounded to 1..50");

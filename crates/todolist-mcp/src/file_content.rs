@@ -14,7 +14,9 @@ const XML_BYTES: usize = 8 * 1024 * 1024;
 const EXPANDED_BYTES: u64 = 32 * 1024 * 1024;
 const TEXT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_UNITS: usize = 100_000;
-const MAX_OUTPUT: usize = 256 * 1024;
+pub(crate) const MAX_OUTPUT: usize = 256 * 1024;
+pub(crate) const MIN_OUTPUT_BYTES: usize = 128;
+pub(crate) const MAX_READ_UNITS: usize = 200;
 const PDF_STREAM_BYTES: usize = 1024 * 1024;
 const PDF_DECODED_BYTES: usize = 32 * 1024 * 1024;
 const PDF_FORM_DEPTH: usize = 16;
@@ -104,9 +106,13 @@ pub fn read_bytes(
     original_name: &str,
     options: &ReadOptions,
 ) -> Result<ReadOutput, String> {
-    if options.limit == 0 || options.limit > 200 || !(128..=MAX_OUTPUT).contains(&options.max_bytes)
-    {
-        return Err("limit must be 1..200 and max_bytes must be 128..262144".into());
+    if !(1..=MAX_READ_UNITS).contains(&options.limit) {
+        return Err(format!("limit must be 1 through {MAX_READ_UNITS} units"));
+    }
+    if !(MIN_OUTPUT_BYTES..=MAX_OUTPUT).contains(&options.max_bytes) {
+        return Err(format!(
+            "max_bytes must be {MIN_OUTPUT_BYTES} through {MAX_OUTPUT}"
+        ));
     }
     let extension = Path::new(original_name)
         .extension()

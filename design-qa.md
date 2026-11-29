@@ -1,5 +1,22 @@
 # TodoList Design QA
 
+## Warm workbench · v0.2.25
+
+The active source is the [refined artwork](docs/design/workbench-layout-2026-11-30/images/02-refined.png). The [product comparison](docs/design/workbench-layout-2026-11-30/verify/index.html) pairs the archived interactive sample with the actual React entry at 1360 × 820 and 960 × 640 CSS pixels. Each PNG uses DPR 1 and the same five tasks, dates, pin, and selected task. The [focused crop](docs/design/workbench-layout-2026-11-30/verify/images/960-focused-comparison.png) shows the row controls, date track and task detail together.
+
+- Typography and controls use the same Chinese UI font stack, seven-pixel field corners, and visible ink-green keyboard focus. The editor keeps the full product form and fixed save actions.
+- The paper palette, inset selection stripe, independent checkbox and progress ring, and solid split boundary follow the selected source. Detail uses neither a shadow nor a transformed surface. At desktop minimum size the list uses more compact vertical spacing.
+- The visual source uses stock task controls and no illustration assets inside the workspace. The product uses its existing Phosphor icons and retains actual attachment metadata and image views.
+- The product shows the required Today, All, In Progress, Projects, Archived and Workbench entries. Additional detail sections expose files, acceptance, dependencies and history.
+
+The first live editor capture exposed a lost initial focus in React's development replay. The shared dialog frame now focuses the marked input explicitly and restores its opener. It also uses the workbench input palette. Later captures verified the corrected focus, Tab wrap and date-picker Escape at both sizes.
+
+The [Edge evidence](docs/design/workbench-layout-2026-11-30/verify/browser-results.json) records the full-width queue, split column geometry, date and pin visibility, independent scrolling, progress and parent completion, sort directions, pointer drag, archive and restore, completion gate, and create/edit actions. The Browser route uses isolated browser storage. Native window behavior and installed-client connectivity require desktop acceptance.
+
+final result: passed
+
+## Historical editor QA
+
 ## Comparison target
 
 - Product visual source: `qa/source-reference.png`

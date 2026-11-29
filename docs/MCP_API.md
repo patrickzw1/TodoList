@@ -1,17 +1,34 @@
 # Compact MCP queries and managed content
 
-The existing STDIO server now exposes17 consolidated tools. No tool permanently deletes a task/project, accepts a dynamic search as a write target, runs document code, opens the desktop or pins a task. The source version remains unchanged until a separately authorized release.
+TodoList exposes 17 tools over STDIO. Use `tools/list` for input types, defaults and bounds. Use `workspace_info` for runtime capabilities and limits.
 
 ## Compatibility and defaults
 
-| Interface | Default / migration |
+The discovery schema sets `additionalProperties: false` on each tool and each defined input object. Direct legacy calls still ignore extra keys wherever the original parser accepted them. Extra keys in previously strict objects still fail. Clients that validate against the discovery schema can reject or filter those keys before sending the call.
+
+| Tool | Input contract and runtime checks |
 | --- | --- |
-| list_projects | 15 project rows, exact/contains normalized query; max100. Follow nextCursor. Multiple matches return ambiguous=true; choose an explicit ID. |
-| list_tasks | 15 compact summaries (max100), filter/sort/projection/version-bound pagination. Existing project_id/status/include_done/include_archived still work. Use projection=full to retain legacy task fields excluding activity; ids returns only ID/version. |
-| get_task | One task_id keeps full legacy detail. Alternative task_ids (max20) defaults compact. sections/fields read selected content; descriptions can be sliced by Unicode characters. |
-| create_task / update_task / add_task_attachment / add_task_image | Task response now defaults ID/version. response=compact/full opts in. File imports also return associated file metadata. create_project remains a small project object. |
-| Conflicts | Default is code, ID, current/expected version and reread guidance. update_task with response=full also provides legacy currentTask metadata. |
-| Existing activity/reorder | Their safety semantics stay intact; IDs projection plus archived-only filter avoids full detail downloads before reorder. |
+| `list_projects` | Match modes, page bounds and defaults are published. Runtime validates normalized query length and binds the cursor to the version and query. |
+| `list_tasks` | Legacy project, status and archive inputs coexist with the shared filter. Runtime checks agreement with the filter, calendar ranges and cursor identity. |
+| `get_task` | Choose one ID or an array. An empty legacy single ID is allowed with the array. Section aliases remain valid. Slice bounds apply when a description slice is requested. |
+| `task_stats` | Uses the task filter contract. Runtime validates dates and computes counts at the requested or local UTC offset. |
+| `get_task_activity` | The schema publishes page bounds. Runtime binds the cursor to the task version. |
+| `reorder_tasks` | The schema requires unique IDs and an exact workspace version. Runtime verifies complete project and archive-group membership. |
+| `create_project` | The schema publishes the default color and optional retry key. Runtime checks the normalized project name and retry identity. |
+| `create_task` | Existing priority and projection defaults, unscheduled dates and both criterion forms are preserved. Runtime verifies the project, date and retry identity. |
+| `update_task` | Whole-field replacements and corresponding local edits are exclusive. Local edits require a retry key. Runtime checks exact text matches, versions and completion rules. |
+| `batch_update` | Requires explicit edits and an outer retry key. Project edits require a workspace version. Runtime checks repeated entity IDs and applies the batch atomically. |
+| `add_task_attachment` | Choose an existing path or named UTF-8 text. Runtime checks safe filenames, bytes, association and version. |
+| `add_task_image` | Requires a path. Legacy `text: null` is accepted. Runtime checks the managed import and retry identity. |
+| `list_task_files` | Kind and page bounds are published. Runtime checks task association and cursor scope. |
+| `remove_task_files` | Requires unique file IDs, a task version and a retry key. Runtime checks each association before committing. |
+| `read_task_file` | Read by task and file IDs. Preview and original budgets are conditional. Runtime validates the format, applies parser bounds and binds the cursor to the bytes and options. |
+| `search_file_content` | Choose an explicit task set or a project. Runtime enforces scope, parser budgets and cursor identity. Treat partial results as incomplete. |
+| `workspace_info` | Page bounds are published. Runtime checks journal and cursor continuity or requests a fresh baseline. |
+
+The server retains legacy response projections and retry receipts. UTF-8 byte limits and limits applied after normalization are described in field help and enforced at runtime.
+
+For independent schema validation, build the sidecar and set `TODOLIST_MCP_SCHEMA_OUTPUT` to a JSON path before running `npm run test:mcp-enhancements`. Validate that capture with `python scripts/mcp-schema-validation.py <path>` in a Python environment with `jsonschema`.
 
 Compact summaries include id, title, projectId, status, priority, version, dueDate, completedAt, archived, and counts of checklist totals/completed and attachments/images. They do not expand description, tags, checklist items, file metadata or activity. Query hits add at most4 reasons with160-character excerpts. Subtask/acceptance reasons also include itemId and completed; filename reasons include fileId. Identical titles/names keep distinct stable IDs. These bounded reasons also accompany ids projection without expanding lists. Text dependencies/tags have no invented IDs. Ordinary queries never read attachment bodies.
 

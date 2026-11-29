@@ -1,0 +1,49 @@
+{
+  "source": "archived interactive reference using the same five tasks",
+  "engine": "Edg/158.0.4370.45",
+  "scenarios": {
+    "960": {
+      "height": 640,
+      "closedWidth": 960,
+      "work": 595.203125,
+      "detail": 364.796875,
+      "sideBySide": true,
+      "transform": "none",
+      "shadow": "none",
+      "validRows": true,
+      "docOverflow": false,
+      "progress": "50%, hollow 100%, then done and reopen",
+      "sort": "six modes, due date both directions, manual restored",
+      "archive": "archive, pin cleared and restore",
+      "editor": "title focus, Tab cycle, Escape and focus restoration"
+    },
+    "1360": {
+      "height": 820,
+      "closedWidth": 1360,
+      "work": 884,
+      "detail": 476,
+      "sideBySide": true,
+      "transform": "none",
+      "shadow": "none",
+      "validRows": true,
+      "docOverflow": false,
+      "progress": "50%, hollow 100%, then done and reopen",
+      "sort": "six modes, due date both directions, manual restored",
+      "archive": "archive, pin cleared and restore",
+      "editor": "title focus, Tab cycle, Escape and focus restoration"
+    }
+  },
+  "errors": [],
+  "additional": [
+    "keyboard and pointer list reorder while detail is open",
+    "search shortcut and filtering",
+    "board native pointer drag",
+    "four-line description, long tags, attachment and image controls",
+    "independent list, detail and board-column scroll",
+    "acceptance gate",
+    "permanent deletion of archived fixture",
+    "project and task create/edit",
+    "full-width detail resets after background deletion",
+    "four integration tabs, version and sticky unpin"
+  ]
+}

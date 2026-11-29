@@ -2,6 +2,7 @@
 use crate::codex_integration::{self as codex, atomic_write, backup_file, IntegrationPaths};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs,
@@ -14,6 +15,17 @@ use tempfile::NamedTempFile;
 use toml_edit::{value, Array, DocumentMut};
 
 const CORE_SKILL: &str = include_str!("../../.agents/skills/todolist-mcp/SKILL.md");
+const SKILL_REFERENCES: [(&str, &str); 2] = [
+    (
+        "references/files.md",
+        include_str!("../../.agents/skills/todolist-mcp/references/files.md"),
+    ),
+    (
+        "references/sync.md",
+        include_str!("../../.agents/skills/todolist-mcp/references/sync.md"),
+    ),
+];
+const REFERENCE_RECEIPT: &str = ".todolist-references.json";
 const MARKER: &str = ".todolist-managed";
 const RECEIPT: &str = ".todolist-integration.json";
 const DSH_BEGIN: &str = "# BEGIN TodoList managed MCP (app.todolist.desktop)\n";
@@ -51,9 +63,9 @@ impl Client {
     fn skill(self) -> String {
         let adapter = match self {
             Self::Codex => "",
-            Self::ClaudeCode => "\n## Claude Code adapter\n\nDiscover this personal Skill as /todolist-mcp. MCP tools are named mcp__todolist__<tool>; use the actual discovered tools. A returned localPath belongs to the MCP host; read it only with a separately permitted tool on that same filesystem. read_task_file delivers standard MCP image content; do not equate an unrendered image or requires_ocr with verified text. Respect Claude Code tool approvals and managed restrictions. This Skill declares no allowed-tools and grants no permissions. Reconnect MCP or restart Claude Code after configuring; use /reload-skills when adding a new Skill root.\n",
-            Self::DeepseekHarness => "\n## DeepSeek Harness adapter\n\nDiscover todolist-mcp through the harness Skill tools and its user Skill root. MCP tools are named mcp__todolist__<tool>; use the actual discovered tools. A returned localPath belongs to the MCP host; read it only with a separately permitted tool on that same filesystem. read_task_file uses standard MCP image content; verify the active client actually exposes the image, and do not infer OCR or rendering from registration. Keep harness permission approvals in force. The active profile must resolve @deepseek-ai/dsh-mcp-client. Restart the harness after changing the home patch; registration alone does not prove that the active profile loaded the plugin or connected.\n",
-            Self::Antigravity => "\n## Google Antigravity adapter\n\nOpen /todolist-mcp or discover it in Agent Skills. Use the actual tools exposed by the todolist MCP server, subject to client and workspace permissions. A returned localPath belongs to the MCP host; read it only with a separately permitted tool on that filesystem. Restart the MCP server or reload Antigravity after configuration. Only a successful tool call verifies connectivity.\n",
+            Self::ClaudeCode => "\n## Claude Code adapter\n\nOpen /todolist-mcp. Reconnect MCP after a configuration change. Run /reload-skills after adding a Skill root. Keep Claude Code and organization tool approvals in force.\n",
+            Self::DeepseekHarness => "\n## DeepSeek Harness adapter\n\nFind todolist-mcp through the Harness Skill tools. The active profile must resolve @deepseek-ai/dsh-mcp-client. Restart the Harness after changing its home patch and check tool discovery in the active profile.\n",
+            Self::Antigravity => "\n## Google Antigravity adapter\n\nOpen /todolist-mcp or find it in Agent Skills. Restart the MCP server after a configuration change and verify connectivity with a read-only tool call. Workspace permissions still apply.\n",
         };
         format!("{CORE_SKILL}{adapter}")
     }
@@ -121,6 +133,19 @@ impl Paths {
             return json!({"command":self.executable.to_string_lossy(), "args":[]});
         }
         json!({"type":"stdio", "command":self.executable.to_string_lossy(), "args":["--client", self.client.id()]})
+    }
+    fn json_config(&self, content: Option<&str>) -> Result<Value, String> {
+        let content =
+            content.filter(|text| self.client != Client::Antigravity || !text.trim().is_empty());
+        json_document(content)
+    }
+    fn same_config_path(&self, saved: &str) -> bool {
+        if self.client == Client::Antigravity {
+            // Previous receipts could mix Windows separators for the same path.
+            Path::new(saved) == self.config
+        } else {
+            saved == self.config.to_string_lossy()
+        }
     }
     fn block(&self) -> String {
         // JSON strings are valid YAML double-quoted scalars, including Windows paths.
@@ -315,6 +340,103 @@ fn managed_skill(paths: &Paths) -> Result<(bool, bool), String> {
         managed && read(&paths.skill.join("SKILL.md"))?.is_some_and(|s| s == paths.client.skill());
     Ok((managed, current))
 }
+
+#[derive(PartialEq, Eq)]
+enum ReferenceState {
+    Current,
+    NeedsSync,
+    Conflict,
+}
+
+fn reference_digest(contents: &str) -> String {
+    format!("{:x}", Sha256::digest(contents.as_bytes()))
+}
+
+fn reference_paths(root: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    SKILL_REFERENCES
+        .iter()
+        .map(|(name, _)| root.join(name))
+        .chain(std::iter::once(root.join(REFERENCE_RECEIPT)))
+}
+
+fn reference_state(root: &Path) -> Result<ReferenceState, String> {
+    let receipt = read(&root.join(REFERENCE_RECEIPT))?;
+    let recorded = match receipt {
+        None => BTreeMap::new(),
+        Some(raw) => match serde_json::from_str::<UniqueJson>(&raw)
+            .ok()
+            .and_then(|value| serde_json::from_value::<BTreeMap<String, String>>(value.0).ok())
+        {
+            Some(hashes)
+                if hashes.len() == SKILL_REFERENCES.len()
+                    && SKILL_REFERENCES.iter().all(|(name, _)| {
+                        hashes.get(*name).is_some_and(|hash| {
+                            hash.len() == 64 && hash.bytes().all(|c| c.is_ascii_hexdigit())
+                        })
+                    }) =>
+            {
+                hashes
+            }
+            _ => return Ok(ReferenceState::Conflict),
+        },
+    };
+    let mut current = true;
+    for (name, expected) in SKILL_REFERENCES {
+        let Some(found) = read(&root.join(name))? else {
+            current = false;
+            continue;
+        };
+        // The old root marker predates these filenames. Only a recorded exact
+        // prior digest establishes ownership over an existing reference.
+        if recorded.get(name) != Some(&reference_digest(&found)) {
+            return Ok(ReferenceState::Conflict);
+        }
+        current &= found == expected;
+    }
+    Ok(if current {
+        ReferenceState::Current
+    } else {
+        ReferenceState::NeedsSync
+    })
+}
+
+fn sync_skill_references(root: &Path) -> Result<bool, String> {
+    match reference_state(root)? {
+        ReferenceState::Current => return Ok(false),
+        ReferenceState::Conflict => return Err("存在无法确认归属的同名 Skill 参考文件。".into()),
+        ReferenceState::NeedsSync => {}
+    }
+    let mut receipt = BTreeMap::new();
+    for (name, content) in SKILL_REFERENCES {
+        let path = root.join(name);
+        if read(&path)?.as_deref() != Some(content) {
+            atomic_write(&path, content)?;
+        }
+        receipt.insert(name, reference_digest(content));
+    }
+    atomic_write(
+        &root.join(REFERENCE_RECEIPT),
+        &serde_json::to_string_pretty(&receipt).unwrap(),
+    )?;
+    Ok(true)
+}
+
+fn remove_skill_references(root: &Path) -> Result<(), String> {
+    if reference_state(root)? == ReferenceState::Conflict {
+        return Err("存在无法确认归属的同名 Skill 参考文件。".into());
+    }
+    let owned_directory = read(&root.join(REFERENCE_RECEIPT))?.is_some();
+    for path in reference_paths(root) {
+        if read(&path)?.is_some() {
+            fs::remove_file(path).map_err(|error| error.to_string())?;
+        }
+    }
+    if owned_directory {
+        let _ = fs::remove_dir(root.join("references"));
+    }
+    Ok(())
+}
+
 fn dsh_range(content: &str) -> Result<Option<std::ops::Range<usize>>, String> {
     let starts: Vec<_> = content.match_indices(DSH_BEGIN).map(|(i, _)| i).collect();
     let ends: Vec<_> = content.match_indices(DSH_END).map(|(i, _)| i).collect();
@@ -402,11 +524,26 @@ fn dsh_insert(external: &str, block: &str) -> Result<String, String> {
 fn inspect(paths: &Paths) -> Result<Status, String> {
     safe_path(&paths.config)?;
     safe_path(&paths.skill)?;
+    let references = reference_state(&paths.skill)?;
+    let mut status = inspect_registration(paths, references == ReferenceState::Current)?;
+    if references == ReferenceState::Conflict {
+        status.skill_state = "conflict".into();
+        status.pending_updates.clear();
+        status.conflict(
+            "unmanaged_skill_reference",
+            "存在无法确认归属的同名 Skill 参考文件。请检查 Skill 路径与参考文件。",
+        );
+    }
+    Ok(status)
+}
+
+fn inspect_registration(paths: &Paths, references_current: bool) -> Result<Status, String> {
     if paths.client == Client::Codex {
-        return inspect_codex(paths);
+        return inspect_codex(paths, references_current);
     }
     let mut status = Status::new(paths);
-    let (managed, current) = managed_skill(paths)?;
+    let (managed, entry_current) = managed_skill(paths)?;
+    let current = entry_current && references_current;
     status.skill_state = if current {
         "current"
     } else if managed {
@@ -425,9 +562,10 @@ fn inspect(paths: &Paths) -> Result<Status, String> {
         return Ok(status);
     }
     let record = if managed { receipt(paths)? } else { None };
-    if record.as_ref().is_some_and(|r| {
-        r.client != paths.client || r.config_path != paths.config.to_string_lossy()
-    }) {
+    if record
+        .as_ref()
+        .is_some_and(|r| r.client != paths.client || !paths.same_config_path(&r.config_path))
+    {
         status.conflict(
             "receipt_mismatch",
             "Skill 的托管记录属于其他客户端或配置路径，已保持原样。",
@@ -436,7 +574,8 @@ fn inspect(paths: &Paths) -> Result<Status, String> {
     }
     let text = read(&paths.config)?;
     let entry = if paths.client.json_registration_fields().is_some() {
-        json_document(text.as_deref())?
+        paths
+            .json_config(text.as_deref())?
             .get("mcpServers")
             .and_then(|s| s.get("todolist"))
             .cloned()
@@ -522,7 +661,7 @@ fn missing_client(paths: &Paths, status: &mut Status) {
         status.message = "当前安装缺少 MCP 程序，无法配置。".into();
     }
 }
-fn inspect_codex(paths: &Paths) -> Result<Status, String> {
+fn inspect_codex(paths: &Paths, references_current: bool) -> Result<Status, String> {
     let original = codex::inspect(&paths.codex())?;
     let mut status = Status::new(paths);
     status.state = original.state;
@@ -539,7 +678,7 @@ fn inspect_codex(paths: &Paths) -> Result<Status, String> {
     let server = document.get("mcp_servers").and_then(|s| s.get("todolist"));
     let managed = read(&paths.skill.join(MARKER))?.is_some_and(|s| s == "app.todolist.desktop\n");
     let skill = read(&paths.skill.join("SKILL.md"))?;
-    status.skill_state = if skill.as_deref() == Some(CORE_SKILL) && managed {
+    status.skill_state = if skill.as_deref() == Some(CORE_SKILL) && managed && references_current {
         "current"
     } else if managed && skill.is_some() {
         "update_available"
@@ -549,6 +688,17 @@ fn inspect_codex(paths: &Paths) -> Result<Status, String> {
         "conflict"
     }
     .into();
+    if managed && !references_current && status.can_configure {
+        status
+            .pending_updates
+            .push("TodoList Skill 参考文件".into());
+        if status.configured {
+            status.configured = false;
+            status.state = "update_available".into();
+            status.reason = "managed_update".into();
+            status.message = "可同步或补齐 TodoList Skill 参考文件。".into();
+        }
+    }
     status.mcp_state = if server.is_none() {
         "missing"
     } else if status.reason == "unknown_config" {
@@ -774,6 +924,7 @@ fn transaction<T>(
             RECEIPT
         }),
     ];
+    files.extend(reference_paths(&paths.skill));
     if let Some(path) = preferences {
         files.push(path.to_path_buf());
     }
@@ -792,10 +943,14 @@ fn transaction<T>(
             if path == &paths.config || preferences == Some(path.as_path()) {
                 backup_file(path)?;
             } else {
-                skill_files.insert(
-                    path.file_name().unwrap().to_string_lossy().into_owned(),
-                    content.clone(),
-                );
+                let name = path
+                    .strip_prefix(&paths.skill)
+                    .expect("owned Skill file")
+                    .iter()
+                    .map(|part| part.to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                skill_files.insert(name, content.clone());
             }
         }
     }
@@ -803,6 +958,7 @@ fn transaction<T>(
         skill_recovery(paths, &skill_files, uuid::Uuid::new_v4())?;
     }
     let existed = paths.skill.exists();
+    let references_existed = paths.skill.join("references").exists();
     match operation() {
         Ok(result) => Ok(result),
         Err(error) => {
@@ -819,6 +975,9 @@ fn transaction<T>(
                 if let Err(reason) = result {
                     failures.push(reason);
                 }
+            }
+            if !references_existed {
+                let _ = fs::remove_dir(paths.skill.join("references"));
             }
             if !existed {
                 let _ = fs::remove_dir(&paths.skill);
@@ -887,7 +1046,7 @@ fn configure_and_remember(
                 Value::String(paths.block())
             };
             let next = if let Some(fields) = fields {
-                let mut doc = json_document(old.as_deref())?;
+                let mut doc = paths.json_config(old.as_deref())?;
                 let servers = doc
                     .as_object_mut()
                     .unwrap()
@@ -947,6 +1106,9 @@ fn configure_and_remember(
                 &serde_json::to_string_pretty(&record).unwrap(),
             )?;
         }
+        if sync_skill_references(&paths.skill)? {
+            items.push("TodoList Skill 参考文件".into());
+        }
         if let Some((path, content)) = preferences {
             atomic_write(path, content).map_err(|e| format!("保存集成路径设置失败：{e}"))?;
         }
@@ -973,13 +1135,14 @@ fn remove(paths: &Paths) -> Result<Status, String> {
         return Err("未找到可安全移除的 TodoList 托管集成。".into());
     }
     let mut status = transaction(paths, None, || {
+        remove_skill_references(&paths.skill)?;
         if paths.client == Client::Codex {
             codex::remove_config(&paths.codex())?;
             codex::remove_skill(&paths.codex())?;
         } else {
             if let Some(text) = read(&paths.config)? {
                 let next = if paths.client.json_registration_fields().is_some() {
-                    let mut doc = json_document(Some(&text))?;
+                    let mut doc = paths.json_config(Some(&text))?;
                     let removed = doc
                         .get_mut("mcpServers")
                         .and_then(Value::as_object_mut)
@@ -1074,10 +1237,10 @@ fn defaults(client: Client, home: &Path) -> (PathBuf, PathBuf) {
             )
         }
         Client::Antigravity => {
-            let root = home.join(".gemini/config");
+            let root = home.join(".gemini").join("config");
             (
                 root.join("mcp_config.json"),
-                root.join("skills/todolist-mcp"),
+                root.join("skills").join("todolist-mcp"),
             )
         }
     }
@@ -1119,16 +1282,29 @@ fn preferences() -> Result<BTreeMap<Client, Locations>, String> {
         .transpose()
         .map(|s| s.unwrap_or_default())
 }
+fn checked_client_path(_client: Client, path: PathBuf) -> Result<PathBuf, String> {
+    safe_path(&path)?;
+    // Do not reinterpret verbatim paths or alter the strings inside a client configuration.
+    #[cfg(windows)]
+    if _client == Client::Antigravity {
+        return std::path::absolute(path).map_err(|e| e.to_string());
+    }
+    Ok(path)
+}
 fn paths(client: Client, locations: Option<Locations>) -> Result<Paths, String> {
     let home = dirs::home_dir().ok_or("无法定位用户目录")?;
     let stored = preferences()?.remove(&client).unwrap_or_default();
     let locations = locations.unwrap_or(stored);
     let manual = locations.config_path.is_some() || locations.skill_path.is_some();
     let (config, skill) = defaults(client, &home);
-    let config = locations.config_path.map(PathBuf::from).unwrap_or(config);
-    let skill = locations.skill_path.map(PathBuf::from).unwrap_or(skill);
-    safe_path(&config)?;
-    safe_path(&skill)?;
+    let config = checked_client_path(
+        client,
+        locations.config_path.map(PathBuf::from).unwrap_or(config),
+    )?;
+    let skill = checked_client_path(
+        client,
+        locations.skill_path.map(PathBuf::from).unwrap_or(skill),
+    )?;
     if config.starts_with(&skill) {
         return Err("MCP 配置文件不能放在托管 Skill 目录内。".into());
     }
@@ -1223,7 +1399,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_client_skill_explains_managed_local_paths_without_granting_access() {
+    fn generated_skills_share_workflows_and_refer_to_the_live_contract() {
+        assert!(CORE_SKILL.contains("tool schema"));
+        assert!(CORE_SKILL.contains("workspace_info"));
+        assert!(CORE_SKILL.contains("Respect client approvals"));
+        for (name, reference) in SKILL_REFERENCES {
+            assert!(CORE_SKILL.contains(name));
+            assert!(
+                !reference.chars().any(|c| c.is_ascii_digit()),
+                "{name}: keep parameter limits in the live contract"
+            );
+        }
+        let files = SKILL_REFERENCES[0].1;
+        assert!(files.contains("localPath") && files.contains("MCP host"));
+        assert!(files.contains("separately permitted tool"));
         for client in [
             Client::Codex,
             Client::ClaudeCode,
@@ -1231,9 +1420,13 @@ mod tests {
             Client::Antigravity,
         ] {
             let skill = client.skill();
-            assert!(skill.contains("localPath"), "{}", client.label());
-            assert!(skill.contains("MCP host"), "{}", client.label());
-            assert!(skill.contains("permission"), "{}", client.label());
+            assert!(skill.starts_with(CORE_SKILL), "{}", client.label());
+            assert!(!skill.contains("allowed-tools:"), "{}", client.label());
+            assert!(
+                !skill.chars().any(|c| c.is_ascii_digit()),
+                "{}: keep parameter limits in the live contract",
+                client.label()
+            );
         }
     }
 
@@ -1362,6 +1555,139 @@ mod tests {
         assert!(configure(&paths).is_err() && remove(&paths).is_err());
         assert_eq!(fs::read_to_string(&paths.config).unwrap(), original);
         assert!(!paths.skill.exists());
+    }
+
+    #[test]
+    fn blank_antigravity_json_initializes_only_on_explicit_configure() {
+        for blank in ["", " \r\n\t"] {
+            let root = tempfile::tempdir().unwrap();
+            let paths = fixture(root.path(), Client::Antigravity);
+            fs::write(&paths.config, blank).unwrap();
+            assert_eq!(inspect(&paths).unwrap().state, "not_configured");
+            assert_eq!(fs::read_to_string(&paths.config).unwrap(), blank);
+            assert!(!paths.skill.exists());
+            assert!(configure(&paths).unwrap().configured);
+            assert_eq!(
+                json_document(read(&paths.config).unwrap().as_deref()).unwrap()["mcpServers"]
+                    ["todolist"],
+                paths.entry()
+            );
+
+            fs::write(&paths.config, "{broken").unwrap();
+            assert!(inspect(&paths).is_err());
+            assert!(configure(&paths).is_err() && remove(&paths).is_err());
+            assert_eq!(fs::read_to_string(&paths.config).unwrap(), "{broken");
+            assert!(paths.skill.join("SKILL.md").is_file());
+
+            // The same compatibility path does not rewrite blank data during removal.
+            fs::write(&paths.config, blank).unwrap();
+            assert_eq!(remove(&paths).unwrap().action_result, "removed");
+            assert_eq!(fs::read_to_string(&paths.config).unwrap(), blank);
+        }
+        let root = tempfile::tempdir().unwrap();
+        let other = fixture(root.path(), Client::ClaudeCode);
+        fs::write(&other.config, "").unwrap();
+        assert!(inspect(&other).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn antigravity_paths_display_natively_and_match_old_mixed_receipts() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = fixture(root.path(), Client::Antigravity);
+        let (default_config, default_skill) = defaults(Client::Antigravity, root.path());
+        assert!(!default_config.to_string_lossy().contains('/'));
+        assert!(!default_skill.to_string_lossy().contains('/'));
+        let mixed = paths.config.to_string_lossy().replace('\\', "/");
+        let native = checked_client_path(Client::Antigravity, PathBuf::from(&mixed)).unwrap();
+        assert!(!native.to_string_lossy().contains('/'));
+        assert_eq!(native, paths.config);
+        assert!(paths.same_config_path(&mixed));
+        assert!(checked_client_path(
+            Client::Antigravity,
+            PathBuf::from("https://example.invalid/mcp.json")
+        )
+        .is_err());
+        assert!(
+            checked_client_path(Client::Antigravity, paths.config.join("..").join("other"))
+                .is_err()
+        );
+
+        configure(&paths).unwrap();
+        let mut old = receipt(&paths).unwrap().unwrap();
+        old.config_path = mixed;
+        fs::write(
+            paths.skill.join(RECEIPT),
+            serde_json::to_string(&old).unwrap(),
+        )
+        .unwrap();
+        assert!(inspect(&paths).unwrap().configured);
+    }
+
+    #[test]
+    fn four_clients_upgrade_the_old_skill_in_place_and_repair_missing_references() {
+        for client in [
+            Client::Codex,
+            Client::ClaudeCode,
+            Client::DeepseekHarness,
+            Client::Antigravity,
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let paths = fixture(root.path(), client);
+            assert!(configure(&paths).unwrap().configured);
+            remove_skill_references(&paths.skill).unwrap();
+            fs::write(paths.skill.join("SKILL.md"), "legacy owned skill").unwrap();
+            assert_eq!(inspect(&paths).unwrap().state, "update_available");
+            assert!(configure(&paths).unwrap().configured);
+            for (name, contents) in SKILL_REFERENCES {
+                assert!(CORE_SKILL.contains(name));
+                assert_eq!(
+                    read(&paths.skill.join(name)).unwrap().as_deref(),
+                    Some(contents)
+                );
+            }
+            let previous = recovery_files(&paths).len();
+            assert!(configure(&paths).unwrap().updated_items.is_empty());
+            assert_eq!(recovery_files(&paths).len(), previous);
+
+            let missing = paths.skill.join(SKILL_REFERENCES[1].0);
+            fs::remove_file(&missing).unwrap();
+            assert!(!inspect(&paths).unwrap().configured);
+            assert!(configure(&paths).unwrap().configured);
+            assert!(missing.is_file());
+            let unknown = paths.skill.join("references").join("user-notes.md");
+            fs::write(&unknown, "unrelated").unwrap();
+            assert_eq!(remove(&paths).unwrap().action_result, "removed");
+            assert_eq!(fs::read_to_string(&unknown).unwrap(), "unrelated");
+            assert!(reference_paths(&paths.skill).all(|path| !path.exists()));
+            let recovery = recovery_files(&paths).into_iter().any(|file| {
+                let json: Value = serde_json::from_str(&fs::read_to_string(file).unwrap()).unwrap();
+                json["files"][SKILL_REFERENCES[0].0] == SKILL_REFERENCES[0].1
+            });
+            assert!(recovery, "owned references are stored in the JSON envelope");
+        }
+    }
+
+    #[test]
+    fn same_name_or_modified_skill_reference_is_preserved() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = fixture(root.path(), Client::Codex);
+        configure(&paths).unwrap();
+        let reference = paths.skill.join(SKILL_REFERENCES[0].0);
+        let config = fs::read(&paths.config).unwrap();
+        for remove_record in [false, true] {
+            if remove_record {
+                fs::remove_file(paths.skill.join(REFERENCE_RECEIPT)).unwrap();
+            }
+            fs::write(&reference, "user content").unwrap();
+            let state = inspect(&paths).unwrap();
+            assert_eq!(state.reason, "unmanaged_skill_reference");
+            assert_eq!(state.mcp_state, "registered");
+            assert!(!state.can_configure && !state.can_remove);
+            assert!(configure(&paths).is_err() && remove(&paths).is_err());
+            assert_eq!(fs::read(&paths.config).unwrap(), config);
+            assert_eq!(fs::read_to_string(&reference).unwrap(), "user content");
+        }
     }
     fn legacy_backup_fixture(paths: &Paths) -> PathBuf {
         let directory = paths.skill.with_file_name(format!(
@@ -1795,12 +2121,19 @@ mod tests {
             let result: Result<(), String> = transaction(&paths, None, || {
                 atomic_write(&paths.config, "changed")?;
                 fs::remove_file(paths.skill.join("SKILL.md")).unwrap();
+                fs::remove_file(paths.skill.join(SKILL_REFERENCES[0].0)).unwrap();
                 Err("fixture failure".into())
             });
             assert!(result.unwrap_err().contains("已回退"));
             assert_eq!(read(&paths.config).unwrap().unwrap(), old);
             assert_eq!(read(&paths.skill.join("SKILL.md")).unwrap().unwrap(), skill);
             assert!(inspect(&paths).unwrap().configured);
+            assert_eq!(
+                read(&paths.skill.join(SKILL_REFERENCES[0].0))
+                    .unwrap()
+                    .as_deref(),
+                Some(SKILL_REFERENCES[0].1)
+            );
             assert_eq!(
                 discoverable_skills(root.path()),
                 vec![paths.skill.join("SKILL.md")]

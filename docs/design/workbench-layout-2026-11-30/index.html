@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TodoList 任务列表与并排详情</title>
+  <link rel="stylesheet" href="../design.css">
+  <style>
+    .selected { max-width: 960px; }
+    .directions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+    .directions figure:has(a[aria-current="true"]) { padding: 8px; border: 2px solid #365840; border-radius: 8px; }
+    @media (max-width: 700px) { .directions { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <p class="meta"><a href="../index.html">设计索引</a> · 2026-11-30</p>
+    <h1>任务列表与并排详情</h1>
+    <p>方案二已在 TodoList v0.2.25 工作树实现。采用暖黄底色、顶部导航、墨绿强调色和并排详情。<a href="verify/index.html">打开同视口产品对照与验证结果</a></p>
+  </header>
+  <section aria-labelledby="states">
+    <h2 id="states">已确认的布局与状态</h2>
+    <figure class="selected">
+      <a href="images/02-approved.png"><img src="images/02-approved.png" alt="方案二。上方列表铺满，下方打开右侧详情且列表仍显示日期和置顶。"></a>
+      <figcaption>确认原图 · 同一组虚构任务</figcaption>
+    </figure>
+    <ul>
+      <li>详情关闭时，列表利用全部可用宽度。任务和右侧日期之间的标题列随宽度伸缩。</li>
+      <li>打开详情时，两区并排。左侧列表按实际宽度重排，日期和置顶控件仍可见、可操作。</li>
+      <li>图中短描述实际应直接显示。只有当前宽度排版超过四行时，才提供「展开全文」。</li>
+      <li>多选框与状态环各自独立。未完成任务显示空心环，按已勾子任务占比画进度。父任务由用户完成后显示实绿色对勾。</li>
+      <li>保留「已归档」入口与详情「归档」操作。按场景组织菜单与按钮，统一中文字体、字段、焦点和选中态。</li>
+    </ul>
+  </section>
+  <section aria-labelledby="sample">
+    <h2 id="sample">交互细化</h2>
+    <p>视觉方向沿用选定稿和细化图。按钮分组、导航和操作状态以交互样稿为准。</p>
+    <p><a href="todolist-folio-interactive.html">打开交互样稿</a> · <a href="todolist-folio-controls.html">查看控件与状态</a> · <a href="images/02-refined.png">查看细化视觉图</a></p>
+    <p>主审已在 Edge 的 1360 和 960 像素宽度核对日期重排、进度环、归档与恢复、视图切换和输入焦点。</p>
+    <p><a href="todolist-folio-closed.png">列表铺满</a> · <a href="todolist-folio-open.png">并排详情</a> · <a href="todolist-folio-editor.png">任务编辑</a> · <a href="todolist-folio-controls.png">控件状态截图</a></p>
+  </section>
+  <section aria-labelledby="variants">
+    <h2 id="variants">三个方向 · 原展示顺序</h2>
+    <div class="directions">
+      <figure><a href="images/01.png"><img src="images/01.png" alt="方案一原图" loading="lazy"></a><figcaption>方案一</figcaption></figure>
+      <figure><a href="images/02-approved.png" aria-current="true"><img src="images/02-approved.png" alt="已选的方案二原图" loading="lazy"></a><figcaption>方案二 · 已选定</figcaption></figure>
+      <figure><a href="images/03.png"><img src="images/03.png" alt="方案三原图" loading="lazy"></a><figcaption>方案三</figcaption></figure>
+    </div>
+  </section>
+  <footer><a href="../workbench-redesign/verify/index.html">v0.2.24 蓝灰侧栏与浮层布局的实现对照</a></footer>
+</main>
+</body>
+</html>

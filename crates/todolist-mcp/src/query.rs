@@ -1,8 +1,24 @@
 use chrono::{DateTime, FixedOffset, Local, NaiveDate};
 use rmcp::schemars;
+use serde::de::value::{Error as EnumError, StrDeserializer};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use task_core::{Task, Workspace};
+
+pub(crate) const MAX_QUERY_CHARS: usize = 128;
+const MAX_FUZZY_QUERY_CHARS: usize = 64;
+const MAX_TAG_FILTERS: usize = 50;
+const MAX_TAG_FILTER_BYTES: usize = 512;
+const MAX_UTC_OFFSET_MINUTES: i32 = 840;
+const SEARCH_FIELDS: &[&str] = &[
+    "title",
+    "description",
+    "subtasks",
+    "acceptance_criteria",
+    "dependencies",
+    "tags",
+    "files",
+];
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, schemars::JsonSchema, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -41,23 +57,39 @@ pub enum Sort {
 #[derive(Debug, Clone, Default, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Filter {
+    /// Use 1–128 Unicode characters with some nonblank content. A normalized fuzzy query allows at most 64.
+    #[schemars(length(min = 1, max = MAX_QUERY_CHARS))]
     pub query: Option<String>,
-    /// title, description, subtasks, acceptance_criteria, dependencies, tags, files.
+    /// Search fields. Omit to search all supported fields; files searches filenames.
+    #[schemars(length(min = 1, max = SEARCH_FIELDS.len()), extend("items" = json!({"type":"string","enum":SEARCH_FIELDS})))]
     pub fields: Option<Vec<String>>,
     pub match_mode: MatchMode,
     pub project_id: Option<String>,
+    #[schemars(with = "Option<Vec<crate::TaskStatusInput>>", length(min = 1))]
     pub statuses: Option<Vec<String>>,
+    #[schemars(with = "Option<Vec<crate::PriorityInput>>", length(min = 1))]
     pub priorities: Option<Vec<String>>,
+    /// Exact normalized tag filters. Each tag may use at most 512 UTF-8 bytes.
+    #[schemars(length(max = MAX_TAG_FILTERS))]
     pub tags: Option<Vec<String>>,
     pub archived: Archive,
+    /// Inclusive YYYY-MM-DD bound. Must be on or before due_to if also provided.
     pub due_from: Option<String>,
+    /// Inclusive YYYY-MM-DD bound.
     pub due_to: Option<String>,
+    /// Inclusive YYYY-MM-DD bound. Must be on or before completed_to if also provided.
     pub completed_from: Option<String>,
+    /// Inclusive YYYY-MM-DD bound.
     pub completed_to: Option<String>,
     pub has_attachments: Option<bool>,
     pub has_images: Option<bool>,
     /// Completion calendar dates use this fixed UTC offset; omit for server local offset.
+    #[schemars(range(min = -MAX_UTC_OFFSET_MINUTES, max = MAX_UTC_OFFSET_MINUTES))]
     pub utc_offset_minutes: Option<i32>,
+}
+
+fn valid_enum<'a, T: Deserialize<'a>>(value: &'a str) -> bool {
+    T::deserialize(StrDeserializer::<EnumError>::new(value)).is_ok()
 }
 
 pub fn normalized(value: &str) -> String {
@@ -84,8 +116,12 @@ pub fn calendar(value: &str) -> Result<NaiveDate, String> {
 }
 pub fn offset(minutes: Option<i32>) -> Result<FixedOffset, String> {
     match minutes {
-        Some(m) if (-840..=840).contains(&m) => Ok(FixedOffset::east_opt(m * 60).unwrap()),
-        Some(_) => Err("utc_offset_minutes must be -840 through 840".into()),
+        Some(m) if (-MAX_UTC_OFFSET_MINUTES..=MAX_UTC_OFFSET_MINUTES).contains(&m) => {
+            Ok(FixedOffset::east_opt(m * 60).unwrap())
+        }
+        Some(_) => Err(format!(
+            "utc_offset_minutes must be -{MAX_UTC_OFFSET_MINUTES} through {MAX_UTC_OFFSET_MINUTES}"
+        )),
         None => Ok(*Local::now().offset()),
     }
 }
@@ -109,57 +145,44 @@ impl Filter {
         if self
             .query
             .as_ref()
-            .is_some_and(|q| normalized(q).is_empty() || q.chars().count() > 128)
+            .is_some_and(|q| normalized(q).is_empty() || q.chars().count() > MAX_QUERY_CHARS)
         {
-            return Err("query must contain 1 through 128 nonblank characters".into());
+            return Err(format!(
+                "query must be nonblank and at most {MAX_QUERY_CHARS} Unicode characters"
+            ));
         }
         if self.match_mode == MatchMode::Fuzzy
             && self
                 .query
                 .as_ref()
-                .is_some_and(|q| normalized(q).chars().count() > 64)
+                .is_some_and(|q| normalized(q).chars().count() > MAX_FUZZY_QUERY_CHARS)
         {
-            return Err("fuzzy queries are limited to 64 characters".into());
+            return Err(format!(
+                "fuzzy queries are limited to {MAX_FUZZY_QUERY_CHARS} normalized characters"
+            ));
         }
         if let Some(fields) = &self.fields {
             if fields.is_empty()
-                || fields.len() > 7
-                || fields.iter().any(|f| {
-                    ![
-                        "title",
-                        "description",
-                        "subtasks",
-                        "acceptance_criteria",
-                        "dependencies",
-                        "tags",
-                        "files",
-                    ]
-                    .contains(&f.as_str())
-                })
+                || fields.len() > SEARCH_FIELDS.len()
+                || fields.iter().any(|f| !SEARCH_FIELDS.contains(&f.as_str()))
             {
                 return Err("invalid search fields".into());
             }
         }
         if self.statuses.as_ref().is_some_and(|v| {
-            v.is_empty()
-                || v.iter()
-                    .any(|s| !["todo", "in_progress", "blocked", "done"].contains(&s.as_str()))
+            v.is_empty() || v.iter().any(|s| !valid_enum::<crate::TaskStatusInput>(s))
         }) {
             return Err("invalid statuses".into());
         }
         if self.priorities.as_ref().is_some_and(|v| {
-            v.is_empty()
-                || v.iter()
-                    .any(|s| !["low", "medium", "high"].contains(&s.as_str()))
+            v.is_empty() || v.iter().any(|s| !valid_enum::<crate::PriorityInput>(s))
         }) {
             return Err("invalid priorities".into());
         }
-        if self
-            .tags
-            .as_ref()
-            .is_some_and(|v| v.len() > 50 || v.iter().any(|s| s.len() > 512))
-        {
-            return Err("tag filter budget exceeded".into());
+        if self.tags.as_ref().is_some_and(|v| {
+            v.len() > MAX_TAG_FILTERS || v.iter().any(|s| s.len() > MAX_TAG_FILTER_BYTES)
+        }) {
+            return Err(format!("tag filter budget exceeded: use at most {MAX_TAG_FILTERS} tags with {MAX_TAG_FILTER_BYTES} UTF-8 bytes each"));
         }
         Ok(())
     }

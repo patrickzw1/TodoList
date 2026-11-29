@@ -72,6 +72,15 @@ export function tasksForView(tasks: Task[], view: TaskListView, today: string) {
   return tasks.filter((task) => !task.archived && isDueDateOnOrBefore(task.dueDate, today));
 }
 
+export const taskScopeLabels = { all: "全部任务", today: "截止今日", active: "进行中", done: "已完成" };
+export type TaskScope = keyof typeof taskScopeLabels;
+
+export function filterTaskScope(tasks: Task[], scope: TaskScope, today: string) {
+  if (scope === "all") return tasks;
+  if (scope === "today") return tasks.filter((task) => isDueDateOnOrBefore(task.dueDate, today));
+  return tasks.filter((task) => task.status === (scope === "active" ? "in_progress" : "done"));
+}
+
 export function searchTasks(tasks: Task[], projects: Project[], searchQuery: string) {
   const query = searchQuery.trim().toLocaleLowerCase();
   if (!query) return tasks;

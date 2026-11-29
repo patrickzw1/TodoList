@@ -3,48 +3,116 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use file_content::{ReadOptions, ReadOutput};
 use std::{collections::HashSet, io::Read, path::PathBuf};
 
+pub(crate) const MAX_TEXT_ATTACHMENT_BYTES: usize = 64 * 1024;
+pub(crate) const DEFAULT_CONTENT_BYTES: usize = 16 * 1024;
+pub(crate) const MAX_PREVIEW_BYTES: usize = 64 * 1024;
+const MAX_FILENAME_CHARS: usize = 120;
+const DEFAULT_FILE_PAGE_SIZE: usize = 20;
+const MAX_FILE_PAGE_SIZE: usize = 50;
+const MAX_REMOVE_IDS: usize = 20;
+const MAX_SEARCH_TASKS: usize = 100;
+const MAX_SEARCH_FILES: usize = 200;
+const DEFAULT_HIT_LIMIT: usize = 30;
+const MAX_HIT_LIMIT: usize = 50;
+const MAX_CONTEXT_LINES: usize = 3;
+const FILE_KINDS: &[Option<&str>] = &[Some("attachments"), Some("images"), None];
+
 #[derive(Debug, Clone, Deserialize, Serialize, schemars::JsonSchema)]
 pub struct TextSubmission {
+    /// Safe single filename ending in .txt, .md or .json. Use no path separators or reserved Windows names.
+    #[schemars(length(min = 1, max = MAX_FILENAME_CHARS))]
     pub name: String,
+    #[schemars(extend("description" = format!("UTF-8 text, at most {MAX_TEXT_ATTACHMENT_BYTES} bytes. Use source_path for larger or binary files.")))]
     pub body: String,
 }
 #[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
 pub struct ListFilesInput {
     pub task_id: String,
+    /// Normalized substring of the original filename. Use search_file_content for content.
     pub query: Option<String>,
+    #[schemars(extend("enum" = FILE_KINDS))]
     pub kind: Option<String>,
+    /// Use nextCursor with the same task, filename query and kind.
     pub cursor: Option<String>,
+    #[schemars(range(min = 1, max = MAX_FILE_PAGE_SIZE), extend("default" = DEFAULT_FILE_PAGE_SIZE))]
     pub limit: Option<usize>,
 }
 #[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
 pub struct RemoveFilesInput {
     pub task_id: String,
+    /// Explicit IDs already associated with task_id.
+    #[schemars(length(min = 1, max = MAX_REMOVE_IDS), extend("uniqueItems" = true))]
     pub file_ids: Vec<String>,
+    /// Current task version.
+    #[schemars(range(max = MAX_SAFE_INTEGER))]
     pub expected_version: u64,
+    #[schemars(extend("description" = retry_key_description("Required retry key for this exact removal.")))]
     pub request_id: String,
 }
 #[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
+#[schemars(transform = file_read_contract)]
 pub struct ReadFileInput {
     pub task_id: String,
+    /// ID from the task's associated files. Arbitrary source paths are not accepted.
     pub file_id: String,
+    /// Use nextCursor with the same file bytes, versions and read options.
     pub cursor: Option<String>,
+    /// Units per page. A unit is a text line, PDF page, DOCX paragraph, PPTX slide or XLSX row.
+    #[schemars(range(min = 1, max = file_content::MAX_READ_UNITS), extend("default" = DEFAULT_FILE_PAGE_SIZE))]
     pub limit: Option<usize>,
+    /// Output bytes. The default and upper bound depend on original.
+    #[schemars(range(min = file_content::MIN_OUTPUT_BYTES))]
     pub max_bytes: Option<usize>,
+    /// XLSX only. Selects the sheet by name.
     pub sheet: Option<String>,
+    /// XLSX only. An A1 cell range or address on the selected sheet.
     pub range: Option<String>,
+    /// Images only. True returns original bytes within the output budget.
+    #[schemars(extend("default" = false))]
     pub original: Option<bool>,
+    /// 1–128 Unicode characters after normalization. Returns bounded matching context.
     pub query: Option<String>,
+    #[schemars(range(max = MAX_CONTEXT_LINES), extend("default" = 0))]
     pub context_lines: Option<usize>,
 }
+
+fn file_read_contract(schema: &mut schemars::Schema) {
+    schema.insert("if".into(), present("original", json!({"const":true})));
+    schema.insert("then".into(), json!({
+        "properties":{"max_bytes":{"maximum":file_content::MAX_OUTPUT,"default":file_content::MAX_OUTPUT}}
+    }));
+    schema.insert(
+        "else".into(),
+        json!({
+            "properties":{"max_bytes":{"maximum":MAX_PREVIEW_BYTES,"default":DEFAULT_CONTENT_BYTES}}
+        }),
+    );
+}
+
 #[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
+#[schemars(transform = file_search_contract)]
 pub struct SearchFilesInput {
+    /// Explicit known task IDs. Supply exactly one of task_ids or project_id.
+    #[schemars(length(min = 1, max = MAX_SEARCH_TASKS), extend("uniqueItems" = true))]
     pub task_ids: Option<Vec<String>>,
+    #[schemars(extend("description" = format!("One project scope. Narrow the scope if it exceeds {MAX_SEARCH_TASKS} tasks or {MAX_SEARCH_FILES} files.")))]
     pub project_id: Option<String>,
+    /// 1–128 Unicode characters after normalization.
     pub query: String,
+    /// Optional normalized substring of the original filename.
     pub file_name: Option<String>,
     pub include_archived: Option<bool>,
+    #[schemars(range(min = 1, max = MAX_HIT_LIMIT), extend("default" = DEFAULT_HIT_LIMIT))]
     pub limit: Option<usize>,
+    /// Use nextCursor with the same scope and search options. Restart if a file or workspace changed.
     pub cursor: Option<String>,
+}
+
+fn file_search_contract(schema: &mut schemars::Schema) {
+    schema.insert("oneOf".into(), json!([
+        {"required":["task_ids"], "properties":{"task_ids":{"type":"array"}, "project_id":{"type":"null"}, "include_archived":{"default":true}}},
+        {"required":["project_id"], "properties":{"project_id":{"type":"string"}, "task_ids":{"type":"null"}, "include_archived":{"default":false}}}
+    ]));
 }
 #[derive(Serialize, Deserialize, Default)]
 struct FileCursor {
@@ -64,13 +132,13 @@ struct SearchCursor {
     incomplete: bool,
 }
 pub(crate) fn stage_text(text: &TextSubmission) -> Result<(tempfile::TempDir, PathBuf), String> {
-    if text.body.len() > 65536 {
+    if text.body.len() > MAX_TEXT_ATTACHMENT_BYTES {
         return Err("text attachment body exceeds 64 KiB UTF-8".into());
     }
     let name = &text.name;
     let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
     if name.is_empty()
-        || name.chars().count() > 120
+        || name.chars().count() > MAX_FILENAME_CHARS
         || name
             .chars()
             .any(|c| c.is_control() || "/\\<>:\"|?*".contains(c))
@@ -230,8 +298,11 @@ fn read_bytes(
 }
 fn validate_query(q: &str) -> Result<String, String> {
     let q = query::normalized(q);
-    if q.is_empty() || q.chars().count() > 128 {
-        return Err("content query must contain 1 through 128 normalized characters".into());
+    if q.is_empty() || q.chars().count() > query::MAX_QUERY_CHARS {
+        return Err(format!(
+            "content query must contain 1 through {} normalized characters",
+            query::MAX_QUERY_CHARS
+        ));
     }
     Ok(q)
 }
@@ -289,11 +360,7 @@ impl TodoMcpServer {
             .find(|t| t.id == input.task_id)
             .ok_or("task_id not found")?;
         let q = input.query.as_deref().map(validate_query).transpose()?;
-        if input
-            .kind
-            .as_deref()
-            .is_some_and(|v| !["attachments", "images"].contains(&v))
-        {
+        if !FILE_KINDS.contains(&input.kind.as_deref()) {
             return Err("kind must be attachments or images".into());
         }
         let files: Vec<_> = task
@@ -307,9 +374,9 @@ impl TodoMcpServer {
                         .is_none_or(|q| query::normalized(&f.original_name).contains(q))
             })
             .collect();
-        let limit = input.limit.unwrap_or(20);
-        if !(1..=50).contains(&limit) {
-            return Err("file limit must be 1 through 50".into());
+        let limit = input.limit.unwrap_or(DEFAULT_FILE_PAGE_SIZE);
+        if !(1..=MAX_FILE_PAGE_SIZE).contains(&limit) {
+            return Err(format!("file limit must be 1 through {MAX_FILE_PAGE_SIZE}"));
         }
         let fingerprint = request_fingerprint(
             &json!({"task":task.id,"version":task.version,"query":q,"kind":input.kind}),
@@ -331,10 +398,12 @@ impl TodoMcpServer {
     ) -> Result<serde_json::Value, String> {
         input.request_id = normalize_required_request_id(input.request_id)?;
         if input.file_ids.is_empty()
-            || input.file_ids.len() > 20
+            || input.file_ids.len() > MAX_REMOVE_IDS
             || input.file_ids.iter().collect::<HashSet<_>>().len() != input.file_ids.len()
         {
-            return Err("provide 1 through 20 unique associated file ids".into());
+            return Err(format!(
+                "provide 1 through {MAX_REMOVE_IDS} unique associated file ids"
+            ));
         }
         let mut result=self.store.mutate_with_receipt(&self.client.operation("remove_task_files"),&input.request_id,&request_fingerprint(&input),|mut w|{
             let task=w.tasks.iter_mut().find(|t|t.id==input.task_id).ok_or("task_id not found")?;
@@ -355,22 +424,23 @@ impl TodoMcpServer {
         let (bytes, hash) = read_bytes(self, file, kind, file_content::MAX_INPUT_BYTES)?;
         let q = input.query.as_deref().map(validate_query).transpose()?;
         let context = input.context_lines.unwrap_or(0);
-        if context > 3 {
-            return Err("context_lines must be 0 through 3".into());
+        if context > MAX_CONTEXT_LINES {
+            return Err(format!(
+                "context_lines must be 0 through {MAX_CONTEXT_LINES}"
+            ));
         }
-        let limit = input.limit.unwrap_or(20);
-        let maximum = if input.original.unwrap_or(false) {
-            262144
+        let limit = input.limit.unwrap_or(DEFAULT_FILE_PAGE_SIZE);
+        let original = input.original.unwrap_or(false);
+        let maximum = if original {
+            file_content::MAX_OUTPUT
         } else {
-            65536
+            MAX_PREVIEW_BYTES
         };
-        let max_bytes = input
-            .max_bytes
-            .unwrap_or(if input.original.unwrap_or(false) {
-                maximum
-            } else {
-                16384
-            });
+        let max_bytes = input.max_bytes.unwrap_or(if original {
+            maximum
+        } else {
+            DEFAULT_CONTENT_BYTES
+        });
         if max_bytes > maximum {
             return Err(format!("max_bytes cannot exceed {maximum}"));
         }
@@ -468,10 +538,12 @@ impl TodoMcpServer {
         }
         if input.task_ids.as_ref().is_some_and(|ids| {
             ids.is_empty()
-                || ids.len() > 100
+                || ids.len() > MAX_SEARCH_TASKS
                 || ids.iter().collect::<HashSet<_>>().len() != ids.len()
         }) {
-            return Err("task_ids must contain 1 through 100 unique ids".into());
+            return Err(format!(
+                "task_ids must contain 1 through {MAX_SEARCH_TASKS} unique ids"
+            ));
         }
         if let Some(ids) = &input.task_ids {
             if ids.iter().any(|id| !w.tasks.iter().any(|t| t.id == *id)) {
@@ -501,8 +573,10 @@ impl TodoMcpServer {
                         .is_none_or(|id| id == &t.project_id)
             })
             .collect();
-        if tasks.len() > 100 {
-            return Err("search scope exceeds 100 tasks; narrow to explicit ids".into());
+        if tasks.len() > MAX_SEARCH_TASKS {
+            return Err(format!(
+                "search scope exceeds {MAX_SEARCH_TASKS} tasks; narrow to explicit ids"
+            ));
         }
         let files: Vec<_> = tasks
             .into_iter()
@@ -517,8 +591,10 @@ impl TodoMcpServer {
                     .is_none_or(|q| query::normalized(&f.original_name).contains(q))
             })
             .collect();
-        if files.len() > 200 {
-            return Err("search scope exceeds 200 files; narrow filename or task ids".into());
+        if files.len() > MAX_SEARCH_FILES {
+            return Err(format!(
+                "search scope exceeds {MAX_SEARCH_FILES} files; narrow filename or task ids"
+            ));
         }
         let manifest: Vec<_> = files
             .iter()
@@ -539,9 +615,11 @@ impl TodoMcpServer {
                 ])
             })
             .collect();
-        let limit = input.limit.unwrap_or(30);
-        if !(1..=50).contains(&limit) {
-            return Err("search hit limit must be 1 through 50".into());
+        let limit = input.limit.unwrap_or(DEFAULT_HIT_LIMIT);
+        if !(1..=MAX_HIT_LIMIT).contains(&limit) {
+            return Err(format!(
+                "search hit limit must be 1 through {MAX_HIT_LIMIT}"
+            ));
         }
         let fingerprint = request_fingerprint(
             &json!({"workspace":w.version,"manifest":manifest,"query":q,"scope":input.task_ids,"project":input.project_id,"name":name,"archive":input.include_archived,"limit":limit}),

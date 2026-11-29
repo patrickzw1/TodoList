@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { MAX_TASK_ACTIVITY_ITEMS, activityItemsForDetail, boundedActivity, taskAuditTimes, completionTime, formatActivityTime, taskDateLabel, taskWithUserActivity } from "../src/task-activity.ts";
 import { resolveDefaultProjectId } from "../src/task-creation.ts";
-import { searchTasks, tasksForView, sortTasks, parseTaskSort, taskListDate } from "../src/task-filtering.ts";
+import { filterTaskScope, searchTasks, tasksForView, sortTasks, parseTaskSort, taskListDate } from "../src/task-filtering.ts";
 import { applyChecklistEditorEdit, checklistEditorEdit } from "../src/task-checklists.ts";
 import { calendarMonthCells, isDueDateOnOrBefore, isValidIsoDate, normalizeOptionalDueDate, shiftIsoDate, shiftIsoMonth, UNSCHEDULED_DUE_DATE } from "../src/date-utils.ts";
 import { isPresetProjectColor, normalizeProjectColor, PROJECT_COLORS, PROJECT_COLOR_PRESETS } from "../src/project-colors.ts";
@@ -250,6 +250,21 @@ test("list and board render the same filtered visible task collection", () => {
   const appSource = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
   assert.match(appSource, /<ListView[^>]+tasks=\{sortedTasks\}/);
   assert.match(appSource, /<BoardView[^>]+tasks=\{visibleTasks\}/);
+});
+
+test("contextual scope narrows the current project without dropping completed due tasks or pulling in archived tasks", () => {
+  const today = "2026-11-30";
+  const tasks = [
+    { ...makeTask(), id: "done", status: "done", dueDate: today },
+    { ...makeTask(), id: "active", status: "in_progress", dueDate: "2026-12-01" },
+    { ...makeTask(), id: "hidden", projectId: "other", status: "done", dueDate: today },
+    { ...makeTask(), id: "archived", archived: true, status: "done", dueDate: today },
+  ];
+  const projectTasks = tasksForView(tasks, { kind: "project", projectId: "project-1" }, today);
+  assert.deepEqual(filterTaskScope(projectTasks, "all", today).map(({ id }) => id), ["done", "active"]);
+  assert.deepEqual(filterTaskScope(projectTasks, "today", today).map(({ id }) => id), ["done"]);
+  assert.deepEqual(filterTaskScope(projectTasks, "active", today).map(({ id }) => id), ["active"]);
+  assert.deepEqual(filterTaskScope(projectTasks, "done", today).map(({ id }) => id), ["done"]);
 });
 
 test("search filters only the supplied view and matches task and project details", () => {

@@ -210,11 +210,16 @@ pub(crate) fn record(
     Ok(())
 }
 
+pub const DEFAULT_CHANGE_PAGE_SIZE: usize = 100;
+pub const MAX_CHANGE_PAGE_SIZE: usize = 200;
+
 impl SqliteTaskStore {
     /// A read transaction binds version, epoch and journal rows to one snapshot.
     pub fn changes_since(&self, since: Option<&str>, limit: usize) -> Result<Value, String> {
-        if !(1..=200).contains(&limit) {
-            return Err("changes limit must be 1 through 200".into());
+        if !(1..=MAX_CHANGE_PAGE_SIZE).contains(&limit) {
+            return Err(format!(
+                "changes limit must be 1 through {MAX_CHANGE_PAGE_SIZE}"
+            ));
         }
         let mut connection = self.connection()?;
         let tx = connection.transaction().map_err(|e| e.to_string())?;
