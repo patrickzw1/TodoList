@@ -1,0 +1,41 @@
+{
+  "browser": "Chrome/158.0.8127.89",
+  "sourceContent": "Synthetic map project and a separate synthetic project",
+  "viewports": {
+    "comparisonMain": [
+      1080,
+      866
+    ],
+    "comparisonNote": [
+      438,
+      476
+    ],
+    "smallestNoteTested": [
+      320,
+      330
+    ]
+  },
+  "stripePixels": {
+    "visible": [
+      4,
+      21
+    ],
+    "control": [
+      24,
+      30
+    ]
+  },
+  "progressColor": "#4b7446",
+  "progressTrackContrast": 3.12,
+  "touchEmulation": true,
+  "checks": [
+    "first passive pin creates one note with existing legacy pins",
+    "selected color, four progress states, stripe geometry, Escape focus and row actions",
+    "keyboard color selection and clear sync across both windows, touch shows empty marks, 320px unclipped menu",
+    "pointer and keyboard reorder persist independently of task order, time, version and activity",
+    "rapid list and detail pins reuse one note, retain main focus and note scroll",
+    "reloaded workbench passive pin leaves the note alone and explicit entry retrieves it",
+    "closing note, repinning and reopening workbench preserve order across projects"
+  ],
+  "consoleErrors": []
+}

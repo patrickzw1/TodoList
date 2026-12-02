@@ -201,6 +201,7 @@ mod tests {
         }
         let production_store = SqliteTaskStore::open(&production).unwrap();
         let workspace = Workspace {
+            sticky_task_order: vec![],
             version: 1,
             projects: vec![Project {
                 id: "daily".into(),

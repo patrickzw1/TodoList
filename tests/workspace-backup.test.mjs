@@ -116,3 +116,17 @@ test("backup retains audit timestamps without dating undated legacy tasks on res
   fixture.tasks[0].createdAt = "2026-11-12";
   assert.throws(() => createWorkspaceBackup(fixture), /包含时区/);
 });
+
+test("backup and restore preserve color marks and independent note order", () => {
+  const fixture = workspace();
+  fixture.tasks[0].colorMark = "sky";
+  fixture.tasks[0].pinned = true;
+  fixture.tasks.push({ ...fixture.tasks[0], id: "next", colorMark: undefined });
+  fixture.stickyTaskOrder = ["next", "task-1"];
+  const parsed = parseWorkspaceBackup(JSON.stringify(createWorkspaceBackup(fixture)));
+  const restored = importedWorkspaceForSave(parsed.workspace, workspace());
+  assert.deepEqual(restored.stickyTaskOrder, ["next", "task-1"]);
+  assert.deepEqual(restored.tasks.map(task => task.colorMark), ["sky", undefined]);
+  fixture.tasks[0].colorMark = "arbitrary-css";
+  assert.throws(() => createWorkspaceBackup(fixture), /颜色标注格式/);
+});

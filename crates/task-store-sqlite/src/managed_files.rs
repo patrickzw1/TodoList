@@ -297,6 +297,7 @@ mod tests {
 
     fn workspace_with(file: ManagedFile) -> Workspace {
         Workspace {
+            sticky_task_order: vec![],
             version: 1,
             projects: vec![Project {
                 id: "p".into(),
@@ -313,6 +314,7 @@ mod tests {
                 created_at: None,
                 updated_at: None,
                 priority: Priority::Medium,
+                color_mark: None,
                 due_label: "未安排".into(),
                 due_date: "9999-12-31".into(),
                 tags: vec![],

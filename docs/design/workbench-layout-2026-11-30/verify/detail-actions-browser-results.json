@@ -1,0 +1,79 @@
+{
+  "source": "isolated normal app with the warm workbench sample workspace",
+  "engine": "Edg/158.0.4370.45",
+  "scenarios": {
+    "960": {
+      "height": 640,
+      "split": {
+        "labels": [
+          "展开全宽详情",
+          "取消桌面置顶",
+          "编辑任务",
+          "关闭详情"
+        ],
+        "detailWidth": 364.796875
+      },
+      "full": {
+        "labels": [
+          "收起全宽详情",
+          "取消桌面置顶",
+          "编辑任务",
+          "关闭详情"
+        ],
+        "detailWidth": 960
+      },
+      "archivedToolbar": {
+        "labels": [
+          "展开全宽详情",
+          "编辑任务",
+          "关闭详情"
+        ],
+        "detailWidth": 364.796875
+      },
+      "passed": [
+        "Same-click search focus and typing, selection, menu, and external new-task button",
+        "Single-click row and board selection or dismissal",
+        "Pointer press without dismissal, list and board drag, and independent wheel scrolling",
+        "Direct edit, full-width toggle, unpin, close, archived pin hidden and focus returned",
+        "Inside detail, editor, date picker, dialog backdrop, cancel confirmation and image viewer preserve parent detail"
+      ]
+    },
+    "1360": {
+      "height": 820,
+      "split": {
+        "labels": [
+          "展开全宽详情",
+          "取消桌面置顶",
+          "编辑任务",
+          "关闭详情"
+        ],
+        "detailWidth": 476
+      },
+      "full": {
+        "labels": [
+          "收起全宽详情",
+          "取消桌面置顶",
+          "编辑任务",
+          "关闭详情"
+        ],
+        "detailWidth": 1360
+      },
+      "archivedToolbar": {
+        "labels": [
+          "展开全宽详情",
+          "编辑任务",
+          "关闭详情"
+        ],
+        "detailWidth": 476
+      },
+      "passed": [
+        "Same-click search focus and typing, selection, menu, and external new-task button",
+        "Single-click row and board selection or dismissal",
+        "Pointer press without dismissal, list and board drag, and independent wheel scrolling",
+        "Direct edit, full-width toggle, unpin, close, archived pin hidden and focus returned",
+        "Inside detail, editor, date picker, dialog backdrop, cancel confirmation and image viewer preserve parent detail"
+      ]
+    }
+  },
+  "errors": []
+}

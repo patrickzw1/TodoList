@@ -7,6 +7,7 @@ import { boundedActivity, taskAuditTimes, completionTime, taskWithUserActivity }
 import { validateWorkspaceCompletion } from "../src/task-validation.ts";
 import { importedWorkspaceForSave } from "../src/workspace-backup.ts";
 import { checklistEditorEdit, checklistEditsOnLatest } from "../src/task-checklists.ts";
+import { getStickyTaskOrder, moveStickyTask, setTaskColorMark, setTaskPinned } from "../src/workspace-actions.ts";
 
 function fixture(version = 10) {
   return { version, projects: [{ id: "p", name: "P", color: "#fff" }], tasks: [{
@@ -74,6 +75,7 @@ function driver({ desktop = true, desktopHostWithoutBridge = false, cacheFails =
   const dependencies = {
     react, "@tauri-apps/api/core": { invoke }, "./seed": { seedWorkspace: fixture() },
     "./task-activity": { boundedActivity, taskAuditTimes, completionTime }, "./task-validation": { validateWorkspaceCompletion },
+    "./workspace-actions": { getStickyTaskOrder },
   };
   const exports = {};
   const source = ts.transpileModule(readFileSync(new URL("../src/workspace-store.ts", import.meta.url), "utf8"), {
@@ -96,6 +98,7 @@ function driver({ desktop = true, desktopHostWithoutBridge = false, cacheFails =
     failVersion(value) { versionFails = value; },
     hangVersion(value) { versionPending = value; },
     reportVersion(value) { versionOverride = value; },
+    replaceBrowserCache(value) { cached = value; },
   };
 }
 
@@ -361,4 +364,73 @@ test("an editor retry preserves latest checkbox state instead of re-confirming a
   assert.equal(saved.storageState, "error");
   assert.equal(saved.workspace.tasks[0].status, "todo");
   assert.equal(saved.workspace.tasks[0].acceptanceCriteria[0].completed, false);
+});
+
+test("sticky moves replay against current pins and preserve all task records", async () => {
+  const initialCache = fixture();
+  initialCache.projects.push({ id: "other-project", name: "Other", color: "#a33" });
+  const base = initialCache.tasks[0];
+  initialCache.tasks.push({ ...base, id: "other", projectId: "other-project" });
+  const run = driver({ desktop: false, initialCache });
+  const state = await run.mount();
+  assert.deepEqual(state.workspace.stickyTaskOrder, ["t", "other"]);
+
+  const concurrent = structuredClone(run.cached);
+  concurrent.tasks.push({ ...concurrent.tasks[0], id: "concurrent" });
+  concurrent.tasks[0].title = "Edited in the other window";
+  concurrent.tasks[0].version = 3;
+  concurrent.tasks[0].updatedAt = "2026-12-01T14:20:00Z";
+  concurrent.version += 1;
+  concurrent.stickyTaskOrder.push("concurrent");
+  run.replaceBrowserCache(concurrent);
+  state.commit((current) => moveStickyTask(current, "other", "t", "before"));
+  assert.deepEqual(run.cached.stickyTaskOrder, ["other", "t", "concurrent"]);
+  assert.deepEqual(run.cached.tasks, concurrent.tasks);
+  assert.equal(run.cached.version, concurrent.version + 1);
+
+  state.commit((current) => setTaskPinned(current, "other", false));
+  assert.deepEqual(run.cached.stickyTaskOrder, ["t", "concurrent"]);
+  state.commit((current) => setTaskPinned(current, "other", true));
+  assert.deepEqual(run.cached.stickyTaskOrder, ["t", "concurrent", "other"]);
+
+  const beforeNoOp = run.cached;
+  assert.equal(state.commit((current) => moveStickyTask(current, "other", "removed", "before")), false);
+  assert.equal(run.cached, beforeNoOp);
+});
+
+test("native sticky rebase leaves a concurrently archived target out of the order", async () => {
+  const initialDatabase = fixture();
+  initialDatabase.tasks.push({ ...initialDatabase.tasks[0], id: "other" });
+  initialDatabase.stickyTaskOrder = ["t", "other"];
+  const run = driver({ initialDatabase, beforeSave(latest) {
+    latest.version += 1;
+    latest.tasks[0].archived = true;
+    latest.tasks[0].pinned = false;
+    latest.stickyTaskOrder.shift();
+  } });
+  const state = await run.mount();
+  state.commit((current) => moveStickyTask(current, "other", "t", "before"));
+  await run.flush();
+  assert.deepEqual(run.database.stickyTaskOrder, ["other"]);
+  assert.equal(run.database.version, initialDatabase.version);
+  assert.equal(run.render().workspace.tasks[0].archived, true);
+});
+
+test("color mark rebase changes only the requested color after a concurrent edit", async () => {
+  const initialDatabase = fixture();
+  const run = driver({ initialDatabase, beforeSave(latest) {
+    latest.version += 1;
+    latest.tasks[0].version += 1;
+    latest.tasks[0].title = "MCP edited the title";
+  } });
+  const state = await run.mount();
+  state.commit((current) => setTaskColorMark(current, "t", "coral"));
+  await run.flush();
+  assert.equal(run.database.tasks[0].title, "MCP edited the title");
+  assert.equal(run.database.tasks[0].version, 3);
+  assert.equal(run.database.tasks[0].colorMark, "coral");
+  assert.equal(state.commit((current) => setTaskColorMark(current, "t", "coral")), false);
+  state.commit((current) => setTaskColorMark(current, "t", null));
+  await run.flush();
+  assert.equal(run.database.tasks[0].colorMark, null);
 });

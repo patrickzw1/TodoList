@@ -1,8 +1,49 @@
 import { taskWithUserActivity } from "./task-activity.ts";
+import type { TaskColorMark } from "./task-color-marks";
 import type { ManagedFile, Project, Task, Workspace } from "./types";
 
 function changedWorkspace(workspace: Workspace, tasks: Task[], projects = workspace.projects): Workspace {
   return { ...workspace, version: workspace.version + 1, projects, tasks };
+}
+
+export function getStickyTaskOrder(workspace: Workspace) {
+  const pinned = new Set(workspace.tasks.filter((task) => task.pinned && !task.archived).map((task) => task.id));
+  return [...(workspace.stickyTaskOrder ?? []), ...pinned].filter((taskId) => pinned.delete(taskId));
+}
+
+export function moveTaskRelative(order: string[], taskId: string, targetId: string, position: "before" | "after") {
+  const from = order.indexOf(taskId);
+  const target = order.indexOf(targetId);
+  if (from === -1 || target === -1 || from === target) return order;
+  const to = target + (position === "after" ? 1 : 0) - (from < target ? 1 : 0);
+  if (from === to) return order;
+  const next = [...order];
+  next.splice(from, 1);
+  next.splice(to, 0, taskId);
+  return next;
+}
+
+export function moveStickyTask(workspace: Workspace, taskId: string, targetId: string, position: "before" | "after") {
+  const order = getStickyTaskOrder(workspace);
+  // Reapply only this move against the current pins when another window saves first.
+  const stickyTaskOrder = moveTaskRelative(order, taskId, targetId, position);
+  return stickyTaskOrder === order ? workspace : { ...workspace, version: workspace.version + 1, stickyTaskOrder };
+}
+
+export function setTaskColorMark(workspace: Workspace, taskId: string, colorMark: TaskColorMark | null) {
+  const task = workspace.tasks.find((item) => item.id === taskId);
+  if (!task || (task.colorMark ?? null) === colorMark) return workspace;
+  return changedWorkspace(workspace, workspace.tasks.map((item) => item === task
+    ? taskWithUserActivity(task, colorMark ? "设置颜色标注" : "清除颜色标注", { colorMark })
+    : item));
+}
+
+export function setTaskPinned(workspace: Workspace, taskId: string, pinned: boolean) {
+  const task = workspace.tasks.find((item) => item.id === taskId);
+  if (!task || task.archived || task.pinned === pinned) return workspace;
+  return changedWorkspace(workspace, workspace.tasks.map((item) => item === task
+    ? taskWithUserActivity(task, pinned ? "置顶到桌面" : "取消桌面置顶", { pinned })
+    : item));
 }
 
 export function archiveTasksById(workspace: Workspace, taskIds: Iterable<string>) {

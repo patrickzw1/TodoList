@@ -1,9 +1,9 @@
 import {
-  Archive, ArrowCounterClockwise, ArrowUp, CaretDown, CheckCircle, Circle, Columns, CornersIn, CornersOut, DotsSixVertical, DotsThree, Flag, Folder, Gear, LinkSimple,
+  Archive, ArrowCounterClockwise, ArrowUp, CaretDown, CheckCircle, Circle, Columns, CornersIn, CornersOut, DotsThree, Flag, Folder, Gear, LinkSimple,
   List, LockKey, MagnifyingGlass, Minus, Note, Notebook, PencilSimple, Plus, PushPin, PushPinSlash, SlidersHorizontal, Trash, X,
 } from "@phosphor-icons/react";
 import { isTauri, invoke } from "@tauri-apps/api/core";
-import { FormEvent, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Project, Task, TaskStatus, Workspace } from "./types";
 import { AIIntegrationCard, readAIIntegrationStatuses } from "./AIIntegrationCard";
 import { hasAIIntegrationUpdate, sidebarAIIntegrationPresentation, type AIIntegrationStatus } from "./ai-integration-presentation";
@@ -15,7 +15,10 @@ import { activityItemsForDetail, completionDateTime, completionTime, taskAuditTi
 import { resolveDefaultProjectId } from "./task-creation";
 import { calendarDateLabel, filterTaskScope, searchTasks, tasksForView, sortTasks, taskListDate, taskScopeLabels, taskSortLabels, parseTaskSort, type TaskScope, type TaskSort, type TaskSortKey, type TaskListView } from "./task-filtering";
 import { ConfirmDialog, ModalFrame, NoticeDialog, ProjectDeletionDialog, ProjectEditorDialog, TaskEditorDialog, type TaskEdits } from "./dialogs";
-import { closeCurrentWindow, openMainWindow, openStickyWindow } from "./window-actions";
+import { closeCurrentWindow, openMainWindow, openStickyWindow, registerPreviewNote } from "./window-actions";
+import { TaskDragPreview, TaskReorderHandle, usePointerTaskReorder } from "./task-reorder";
+import { TaskColorMarkControl } from "./TaskColorMarkControl";
+import type { TaskColorMark } from "./task-color-marks";
 import { useWorkspace, type WorkspaceReadTrace } from "./workspace-store";
 import { importedWorkspaceForSave, remapManagedFileStorageKeys, type WorkspaceBackup } from "./workspace-backup";
 import { useAutoHideScrollbar } from "./use-auto-hide-scrollbar";
@@ -24,7 +27,7 @@ import { validateTaskCompletion } from "./task-validation";
 import { checklistEditsOnLatest } from "./task-checklists";
 import {
   addManagedFile, archiveTasksById, deleteArchivedTasksById, deleteProjectWithTasks, moveProjectTasks,
-  moveProjectTasksToNewProject, reconcileSelectedTaskIds, removeManagedFile, reorderTaskSubset,
+  getStickyTaskOrder, moveProjectTasksToNewProject, moveStickyTask, moveTaskRelative, reconcileSelectedTaskIds, removeManagedFile, reorderTaskSubset, setTaskColorMark, setTaskPinned,
 } from "./workspace-actions";
 
 type View =
@@ -47,9 +50,12 @@ const statusLabel: Record<TaskStatus, string> = {
 const statusOrder: TaskStatus[] = ["todo", "in_progress", "blocked", "done"];
 const priorityLabel: Record<Task["priority"], string> = { high: "高优先级", medium: "中优先级", low: "低优先级" };
 const BOARD_DRAG_THRESHOLD = 6;
-const LIST_DRAG_THRESHOLD = 5;
-const LIST_EDGE_ZONE = 52;
-const LIST_MAX_SCROLL = 15;
+const DETAIL_CLICK_THRESHOLD = 5;
+
+function isOutsideDetail(shell: HTMLElement, target: EventTarget) {
+  // Portalled viewers and date pickers still bubble through the React tree.
+  return target instanceof Element && shell.contains(target) && !target.closest(".detail-panel, .modal-backdrop");
+}
 
 function nextWorkspace(workspace: Workspace, tasks: Task[]): Workspace {
   return { ...workspace, version: workspace.version + 1, tasks };
@@ -136,35 +142,22 @@ function WorkbenchNav({ projects, view, currentVersion, updateAvailable, integra
   );
 }
 
-function TaskRow({ task, project, showProject, selected, multiSelected, dragging, dropPosition, onSelect, onToggle, onTogglePin, onMultiSelect, onReorderPointerDown, onReorderPointerMove, onReorderPointerEnd, onReorderPointerLost, onReorderKeyDown, sort }: {
+function TaskRow({ task, project, showProject, selected, multiSelected, dragging, dropPosition, onSelect, onToggle, onTogglePin, onMultiSelect, onColorMark, reorderHandle, sort }: {
   sort: TaskSort; task: Task; project: Project; showProject: boolean; selected: boolean; multiSelected: boolean; dragging: boolean; dropPosition: "before" | "after" | null; onSelect: (opener: HTMLElement) => void; onToggle: () => void; onTogglePin: () => void; onMultiSelect: () => void;
-  onReorderPointerDown: (event: ReactPointerEvent<HTMLButtonElement>) => void;
-  onReorderPointerMove: (event: ReactPointerEvent<HTMLButtonElement>) => void;
-  onReorderPointerEnd: (event: ReactPointerEvent<HTMLButtonElement>, cancelled?: boolean) => void;
-  onReorderPointerLost: (event: ReactPointerEvent<HTMLButtonElement>) => void;
-  onReorderKeyDown: (event: React.KeyboardEvent<HTMLButtonElement>) => void;
+  onColorMark: (color: TaskColorMark | null) => void; reorderHandle: ReactNode;
 }) {
   const date = taskListDate(task, sort.key);
   const opener = useRef<HTMLButtonElement>(null);
   return (
     <div className={`task-row task-grid ${selected ? "selected" : ""} ${multiSelected ? "multi-selected" : ""} ${task.status === "done" ? "completed" : ""} ${dragging ? "is-reordering" : ""} ${dropPosition ? `drop-${dropPosition}` : ""}`} data-task-id={task.id} data-project-id={task.projectId} data-archived={String(task.archived)}
       onClick={() => { if (opener.current) onSelect(opener.current); }}>
-      {sort.key === "manual" && <button
-        type="button"
-        className="task-reorder-handle"
-        aria-label={`移动任务 ${task.title}`}
-        title="拖动排序；也可用上下方向键"
-        onClick={(event) => event.stopPropagation()}
-        onPointerDown={onReorderPointerDown}
-        onPointerMove={onReorderPointerMove}
-        onPointerUp={(event) => onReorderPointerEnd(event)}
-        onPointerCancel={(event) => onReorderPointerEnd(event, true)}
-        onLostPointerCapture={onReorderPointerLost}
-        onKeyDown={onReorderKeyDown}
-      ><DotsSixVertical weight="bold" /></button>}
+      {reorderHandle}
       <input className="task-multi-checkbox" type="checkbox" checked={multiSelected} onClick={(event) => event.stopPropagation()} onChange={onMultiSelect} aria-label={`选择任务 ${task.title}`} />
       <StatusButton task={task} onToggle={onToggle} />
-      <button type="button" className="task-title" ref={opener} aria-expanded={selected} title={task.title}>{task.title}</button>
+      <div className="task-title-cell">
+        <TaskColorMarkControl title={task.title} value={task.colorMark} onChange={onColorMark} />
+        <button type="button" className="task-title" ref={opener} aria-expanded={selected} title={task.title}>{task.title}</button>
+      </div>
       {showProject && <span className="project-chip" title={project.name}><i className="project-color-dot" style={{ backgroundColor: project.color }} />{project.name}</span>}
       {!task.archived && <button
         className={`row-pin-button ${task.pinned ? "is-pinned" : ""}`}
@@ -180,132 +173,36 @@ function TaskRow({ task, project, showProject, selected, multiSelected, dragging
   );
 }
 
-function ListView({ projects, tasks, projectView, selectedTaskId, selectedTaskIds, onSelect, onToggle, onTogglePin, onMultiSelect, onSelectAll, onReorder, sort }: {
+function ListView({ projects, tasks, projectView, selectedTaskId, selectedTaskIds, onSelect, onToggle, onTogglePin, onMultiSelect, onSelectAll, onReorder, onColorMark, sort }: {
   sort: TaskSort; projects: Project[]; tasks: Task[]; projectView: boolean; selectedTaskId: string | null; selectedTaskIds: Set<string>; onSelect: (id: string, opener: HTMLElement) => void; onToggle: (id: string) => void; onTogglePin: (id: string) => void; onMultiSelect: (id: string) => void; onSelectAll: (selected: boolean) => void;
   onReorder: (projectId: string, archived: boolean, visibleTaskIds: string[], orderedTaskIds: string[]) => void;
+  onColorMark: (taskId: string, color: TaskColorMark | null) => void;
 }) {
   const selectAll = useRef<HTMLInputElement>(null);
-  const [dragPreview, setDragPreview] = useState<{ taskId: string; title: string; x: number; y: number; width: number } | null>(null);
-  const [dropIndicator, setDropIndicator] = useState<{ taskId: string; position: "before" | "after" } | null>(null);
-  const dragSession = useRef<{
-    taskId: string; projectId: string; archived: boolean; pointerId: number; handle: HTMLButtonElement;
-    startX: number; startY: number; lastX: number; lastY: number; width: number; title: string;
-    visibleTaskIds: string[]; orderedTaskIds: string[]; scrollContainer: HTMLElement | null; active: boolean; raf: number | null;
-  } | null>(null);
+  const drag = usePointerTaskReorder(".task-row", ".workspace-content");
+  const { dragPreview, dropIndicator } = drag;
   const selectedVisible = tasks.filter((task) => selectedTaskIds.has(task.id)).length;
   const allSelected = tasks.length > 0 && selectedVisible === tasks.length;
   const showProject = !projectView && sort.key !== "project";
   useEffect(() => { if (selectAll.current) selectAll.current.indeterminate = selectedVisible > 0 && !allSelected; }, [allSelected, selectedVisible]);
 
-  const updateDropAtPoint = (x: number, y: number) => {
-    const session = dragSession.current;
-    if (!session?.active) return;
-    const row = document.elementFromPoint(x, y)?.closest<HTMLElement>(".task-row");
-    if (!row || row.dataset.projectId !== session.projectId || row.dataset.archived !== String(session.archived)) {
-      setDropIndicator(null);
-      session.orderedTaskIds = session.visibleTaskIds;
-      return;
-    }
-    const targetId = row.dataset.taskId;
-    if (!targetId || !session.visibleTaskIds.includes(targetId)) return;
-    const position = y < row.getBoundingClientRect().top + row.getBoundingClientRect().height / 2 ? "before" : "after";
-    const ordered = session.visibleTaskIds.filter((id) => id !== session.taskId);
-    let insertion = ordered.indexOf(targetId);
-    if (targetId === session.taskId) insertion = session.visibleTaskIds.indexOf(session.taskId);
-    else if (position === "after") insertion += 1;
-    ordered.splice(Math.max(0, Math.min(insertion, ordered.length)), 0, session.taskId);
-    session.orderedTaskIds = ordered;
-    setDropIndicator({ taskId: targetId, position });
-  };
-
-  const autoScrollFrame = () => {
-    const session = dragSession.current;
-    if (!session?.active) return;
-    const container = session.scrollContainer;
-    if (container) {
-      const bounds = container.getBoundingClientRect();
-      let delta = 0;
-      if (session.lastY < bounds.top + LIST_EDGE_ZONE) delta = -LIST_MAX_SCROLL * (1 - Math.max(0, session.lastY - bounds.top) / LIST_EDGE_ZONE);
-      else if (session.lastY > bounds.bottom - LIST_EDGE_ZONE) delta = LIST_MAX_SCROLL * (1 - Math.max(0, bounds.bottom - session.lastY) / LIST_EDGE_ZONE);
-      if (delta) {
-        container.scrollTop += delta;
-        updateDropAtPoint(session.lastX, session.lastY);
+  const projectOrder = useMemo(() => {
+    const order = new Map<string, string[]>();
+    if (sort.key === "manual") {
+      for (const task of tasks) {
+        const projectTasks = order.get(task.projectId);
+        if (projectTasks) projectTasks.push(task.id);
+        else order.set(task.projectId, [task.id]);
       }
     }
-    session.raf = window.requestAnimationFrame(autoScrollFrame);
-  };
-
-  const clearDrag = (cancelled: boolean) => {
-    const session = dragSession.current;
-    if (!session) return;
-    dragSession.current = null;
-    if (session.raf !== null) window.cancelAnimationFrame(session.raf);
-    if (session.handle.hasPointerCapture(session.pointerId)) session.handle.releasePointerCapture(session.pointerId);
-    setDragPreview(null);
-    setDropIndicator(null);
-    if (!cancelled && session.active && session.orderedTaskIds.some((id, index) => id !== session.visibleTaskIds[index])) {
-      onReorder(session.projectId, session.archived, session.visibleTaskIds, session.orderedTaskIds);
-    }
-  };
-
-  useEffect(() => {
-    const cancelOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && dragSession.current) {
-        event.preventDefault();
-        clearDrag(true);
-      }
-    };
-    window.addEventListener("keydown", cancelOnEscape);
-    return () => {
-      window.removeEventListener("keydown", cancelOnEscape);
-      clearDrag(true);
-    };
-  }, []);
-
-  const beginReorder = (event: ReactPointerEvent<HTMLButtonElement>, task: Task, projectTasks: Task[]) => {
-    if (event.button !== 0) return;
-    event.preventDefault();
-    event.stopPropagation();
-    const row = event.currentTarget.closest<HTMLElement>(".task-row")!;
-    event.currentTarget.setPointerCapture(event.pointerId);
-    dragSession.current = {
-      taskId: task.id, projectId: task.projectId, archived: task.archived, pointerId: event.pointerId, handle: event.currentTarget,
-      startX: event.clientX, startY: event.clientY, lastX: event.clientX, lastY: event.clientY, width: Math.min(260, row.getBoundingClientRect().width), title: task.title,
-      visibleTaskIds: projectTasks.map((item) => item.id), orderedTaskIds: projectTasks.map((item) => item.id), scrollContainer: row.closest<HTMLElement>(".workspace-content"), active: false, raf: null,
-    };
-  };
-  const moveReorder = (event: ReactPointerEvent<HTMLButtonElement>) => {
-    const session = dragSession.current;
-    if (!session || session.pointerId !== event.pointerId) return;
-    session.lastX = event.clientX;
-    session.lastY = event.clientY;
-    if (!session.active && Math.hypot(event.clientX - session.startX, event.clientY - session.startY) < LIST_DRAG_THRESHOLD) return;
-    event.preventDefault();
-    session.active = true;
-    setDragPreview({ taskId: session.taskId, title: session.title, x: event.clientX, y: event.clientY, width: session.width });
-    updateDropAtPoint(event.clientX, event.clientY);
-    if (session.raf === null) session.raf = window.requestAnimationFrame(autoScrollFrame);
-  };
-  const endReorder = (event: ReactPointerEvent<HTMLButtonElement>, cancelled = false) => {
-    const session = dragSession.current;
-    if (!session || session.pointerId !== event.pointerId) return;
-    event.preventDefault();
-    event.stopPropagation();
-    clearDrag(cancelled);
-  };
-  const reorderWithKeyboard = (event: React.KeyboardEvent<HTMLButtonElement>, task: Task, projectTasks: Task[]) => {
-    if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
-    event.preventDefault();
-    event.stopPropagation();
-    const visibleTaskIds = projectTasks.map((item) => item.id);
-    const from = visibleTaskIds.indexOf(task.id);
-    const to = Math.max(0, Math.min(visibleTaskIds.length - 1, from + (event.key === "ArrowUp" ? -1 : 1)));
-    if (from === to) return;
-    const orderedTaskIds = [...visibleTaskIds];
-    orderedTaskIds.splice(to, 0, orderedTaskIds.splice(from, 1)[0]);
-    const handle = event.currentTarget;
-    onReorder(task.projectId, task.archived, visibleTaskIds, orderedTaskIds);
-    window.setTimeout(() => handle.focus(), 0);
+    return order;
+  }, [sort.key, tasks]);
+  const reorderHandle = (task: Task) => {
+    const order = projectOrder.get(task.projectId)!;
+    return <TaskReorderHandle task={task} order={order} drag={drag} moveTask={(targetId, position) => {
+      const next = moveTaskRelative(order, task.id, targetId, position);
+      if (next !== order) onReorder(task.projectId, task.archived, order, next);
+    }} />;
   };
 
   return (
@@ -324,13 +221,13 @@ function ListView({ projects, tasks, projectView, selectedTaskId, selectedTaskId
             {project && <h2><i className="project-color-dot" style={{ backgroundColor: project.color }} />{project.name}<span>{projectTasks.length}</span></h2>}
             <div className="task-table">
               {projectTasks.map((task) => (
-                <TaskRow key={task.id} sort={sort} task={task} project={projects.find((item) => item.id === task.projectId)!} showProject={showProject} selected={selectedTaskId === task.id} multiSelected={selectedTaskIds.has(task.id)} dragging={dragPreview?.taskId === task.id} dropPosition={dropIndicator?.taskId === task.id ? dropIndicator.position : null} onSelect={(opener) => onSelect(task.id, opener)} onToggle={() => onToggle(task.id)} onTogglePin={() => onTogglePin(task.id)} onMultiSelect={() => onMultiSelect(task.id)} onReorderPointerDown={(event) => beginReorder(event, task, tasks.filter((item) => item.projectId === task.projectId))} onReorderPointerMove={moveReorder} onReorderPointerEnd={endReorder} onReorderPointerLost={(event) => { if (dragSession.current?.pointerId === event.pointerId) clearDrag(true); }} onReorderKeyDown={(event) => reorderWithKeyboard(event, task, tasks.filter((item) => item.projectId === task.projectId))} />
+                <TaskRow key={task.id} sort={sort} task={task} project={projects.find((item) => item.id === task.projectId)!} showProject={showProject} selected={selectedTaskId === task.id} multiSelected={selectedTaskIds.has(task.id)} dragging={dragPreview?.taskId === task.id} dropPosition={dropIndicator?.taskId === task.id ? dropIndicator.position : null} onSelect={(opener) => onSelect(task.id, opener)} onToggle={() => onToggle(task.id)} onTogglePin={() => onTogglePin(task.id)} onMultiSelect={() => onMultiSelect(task.id)} onColorMark={(color) => onColorMark(task.id, color)} reorderHandle={sort.key === "manual" ? reorderHandle(task) : null} />
               ))}
             </div>
           </section>
         );
       })}
-      {dragPreview && <div className="list-drag-preview" style={{ left: dragPreview.x + 13, top: dragPreview.y + 13, width: dragPreview.width }}><DotsSixVertical weight="bold" /><strong>{dragPreview.title}</strong></div>}
+      <TaskDragPreview preview={dragPreview} />
     </div>
   );
 }
@@ -480,6 +377,7 @@ function TaskDetail({ task, project, tasks, expanded, onToggleWidth, onClose, on
   const visibleActivity = activityItemsForDetail(task.activity, activityExpanded);
   const completedAt = completionTime(task);
   const auditTimes = taskAuditTimes(task);
+  const widthLabel = expanded ? "收起全宽详情" : "展开全宽详情";
   useEffect(() => setActivityExpanded(false), [task.id]);
   useLayoutEffect(() => {
     if (!document.activeElement?.closest(".modal-backdrop")) panel.current?.focus({ preventScroll: true });
@@ -495,14 +393,10 @@ function TaskDetail({ task, project, tasks, expanded, onToggleWidth, onClose, on
       <header className="detail-header">
         <div className="detail-title-row">
           <span className="detail-breadcrumb" title={project.name}>任务详情</span>
-          <div className="detail-title-actions">
+          <div className="detail-title-actions" role="group" aria-label="任务详情操作">
+            <button type="button" className="icon-button detail-width-button" onClick={onToggleWidth} aria-label={widthLabel} aria-pressed={expanded} title={widthLabel}>{expanded ? <CornersIn /> : <CornersOut />}</button>
             {!task.archived && <button type="button" className={`icon-button detail-pin-button ${task.pinned ? "is-pinned" : ""}`} onClick={onTogglePin} aria-label={task.pinned ? "取消桌面置顶" : "置顶到桌面"} aria-pressed={task.pinned} title={task.pinned ? "取消桌面置顶" : "置顶到桌面"}><PushPin weight={task.pinned ? "fill" : "regular"} /></button>}
-            <WorkbenchPopover label="更多任务操作" trigger={<DotsThree weight="bold" />} alignEnd>
-              {(close) => <>
-                <button className="popover-action" onClick={() => { close(); onEdit(); }}><PencilSimple />编辑任务</button>
-                <button className="popover-action" onClick={() => { close(); onToggleWidth(); }}>{expanded ? <CornersIn /> : <CornersOut />}{expanded ? "收起全宽详情" : "展开全宽详情"}</button>
-              </>}
-            </WorkbenchPopover>
+            <button type="button" className="icon-button" onClick={onEdit} aria-label="编辑任务" title="编辑任务"><PencilSimple /></button>
             <button type="button" className="icon-button" onClick={onClose} aria-label="关闭详情" title="关闭详情"><X /></button>
           </div>
         </div>
@@ -710,6 +604,8 @@ function MainApp() {
   const [selectedTaskIds, setSelectedTaskIds] = useState<Set<string>>(() => new Set());
   const [detailExpanded, setDetailExpanded] = useState(false);
   const detailReturnFocus = useRef<HTMLElement | null>(null);
+  const outsidePress = useRef<{ pointerId: number; x: number; y: number; moved: boolean } | null>(null);
+  const outsideCloseTimer = useRef<number | null>(null);
   const [display, setDisplay] = useState<"list" | "board">("list");
   const [showCreate, setShowCreate] = useState(false);
   const [showCreateProject, setShowCreateProject] = useState(false);
@@ -757,7 +653,18 @@ function MainApp() {
       .catch((error) => setIntegrationError(error instanceof Error ? error.message : String(error)));
   }, [acceptIntegrationStatus]);
 
+  const cancelOutsideClose = useCallback(() => {
+    if (outsideCloseTimer.current !== null) {
+      window.clearTimeout(outsideCloseTimer.current);
+      outsideCloseTimer.current = null;
+    }
+  }, []);
+  useEffect(() => cancelOutsideClose, [cancelOutsideClose]);
+
   const selectTask = (taskId: string, opener?: HTMLElement) => {
+    // Another task takes over the pane. Clicking the already selected row dismisses it.
+    if (opener && taskId === selectedTaskId && outsideCloseTimer.current !== null) return;
+    cancelOutsideClose();
     if (opener || !selectedTaskId) {
       const active = document.activeElement;
       detailReturnFocus.current = opener ?? (active instanceof HTMLElement && active !== document.body ? active : workspaceRegion.current);
@@ -765,6 +672,7 @@ function MainApp() {
     setSelectedTaskId(taskId);
   };
   const clearSelectedTask = () => {
+    cancelOutsideClose();
     setDetailExpanded(false);
     setSelectedTaskId(null);
   };
@@ -831,10 +739,10 @@ function MainApp() {
   };
   const togglePin = (taskId: string) => {
     const task = workspace.tasks.find((item) => item.id === taskId);
-    if (!task) return;
+    if (!task || task.archived) return;
     const pinned = !task.pinned;
-    updateTask(taskId, pinned ? "置顶到桌面" : "取消桌面置顶", { pinned });
-    if (pinned) void showSticky(false);
+    const applied = commit((current) => setTaskPinned(current, taskId, pinned));
+    if (applied && pinned) void showSticky(false);
   };
   const toggleSubtask = (taskId: string, subtaskId: string) => {
     const task = workspace.tasks.find((item) => item.id === taskId);
@@ -1014,6 +922,32 @@ function MainApp() {
     return () => window.removeEventListener("keydown", focusSearch);
   }, [showWorkspace, detailExpanded]);
 
+  const recordOutsidePress = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!event.isPrimary) return;
+    outsidePress.current = detailVisible && event.button === 0 && isOutsideDetail(event.currentTarget, event.target)
+      ? { pointerId: event.pointerId, x: event.clientX, y: event.clientY, moved: false }
+      : null;
+  };
+  const trackOutsidePress = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const press = outsidePress.current;
+    if (press?.pointerId !== event.pointerId || press.moved) return;
+    press.moved = Math.hypot(event.clientX - press.x, event.clientY - press.y) >= DETAIL_CLICK_THRESHOLD;
+  };
+  const handleOutsideDetailClick = (event: ReactMouseEvent<HTMLDivElement>) => {
+    const press = outsidePress.current;
+    outsidePress.current = null;
+    if (!detailVisible || !isOutsideDetail(event.currentTarget, event.target)) return;
+    if (event.detail > 0 && (!press || press.moved)) return;
+    cancelOutsideClose();
+    // Wait until the clicked control and browser default action have run. This also
+    // covers controls that stop propagation, such as the task-row checkbox.
+    outsideCloseTimer.current = window.setTimeout(() => {
+      outsideCloseTimer.current = null;
+      detailReturnFocus.current = null;
+      clearSelectedTask();
+    }, 0);
+  };
+
   if (!loaded) return <div className="workspace-boot" role="status">
     <h1>{ready ? "无法读取本地任务" : "正在读取本地任务"}</h1>
     <p>{ready ? storageMessage : "正在连接本机任务库，请稍候。"}</p>
@@ -1025,7 +959,9 @@ function MainApp() {
   const listHidden = detailVisible && detailExpanded;
   const sortByTime = taskSort.key !== "manual" && taskSort.key !== "project";
   return (
-    <div className="app-shell">
+    <div className="app-shell" onClickCapture={handleOutsideDetailClick}
+      onPointerDownCapture={recordOutsidePress} onPointerMoveCapture={trackOutsidePress} onPointerUpCapture={trackOutsidePress}
+      onPointerCancelCapture={(event) => { if (outsidePress.current?.pointerId === event.pointerId) outsidePress.current = null; }}>
       <WorkbenchNav projects={workspace.projects} view={view} currentVersion={softwareUpdate.currentVersion} updateAvailable={softwareUpdate.phase === "available"} integrationStatus={integrationStatus} integrationError={integrationError} openingSticky={openingSticky} onOpenSticky={() => void showSticky(true)} onView={selectView} onCreateProject={() => { setCreateTaskAfterProject(false); setShowCreateProject(true); }} onEditProject={setEditingProjectId} />
       <div className={`workbench-layout ${detailVisible ? "has-detail" : ""} ${listHidden ? "detail-expanded" : ""}`}>
         <main className="workspace-panel" inert={listHidden}>
@@ -1076,7 +1012,7 @@ function MainApp() {
             </div>
             {display === "list" && selectedTaskIds.size > 0 && <div className="batch-action-bar"><strong>已选 {selectedTaskIds.size} 项</strong><button type="button" onClick={() => setSelectedTaskIds(new Set())}>取消选择</button>{view.kind === "archived" ? <button type="button" className="danger-action" onClick={() => setPendingDeletion({ kind: "batch", taskIds: [...selectedTaskIds] })}><Trash />永久删除</button> : <button type="button" className="secondary-action" onClick={batchArchive}><Archive />批量归档</button>}</div>}
             <div className={`workspace-content auto-hide-scrollbar ${display === "board" ? "board-workspace" : "list-workspace"}`} role="region" aria-label={currentTitle + (display === "board" ? "任务看板" : "任务列表")} tabIndex={0} {...workspaceScrollbar}>
-              {visibleTasks.length ? (display === "list" ? <ListView key={taskSort.key} sort={taskSort} projects={workspace.projects} tasks={sortedTasks} projectView={view.kind === "project"} selectedTaskId={selectedTaskId} selectedTaskIds={selectedTaskIds} onSelect={selectTask} onToggle={toggleTask} onTogglePin={togglePin} onMultiSelect={toggleMultiSelection} onSelectAll={selectAllVisible} onReorder={reorderVisibleTasks} /> : <BoardView projects={workspace.projects} tasks={visibleTasks} selectedTaskId={selectedTaskId} onSelect={selectTask} onToggle={toggleTask} onStatusChange={changeTaskStatus} />) : <div className="empty-workspace"><MagnifyingGlass /><strong>{searchQuery.trim() ? "没有匹配的任务" : view.kind === "archived" ? "还没有归档任务" : workspace.projects.length ? "这里还没有任务" : "从第一个项目开始"}</strong><span>{searchQuery.trim() ? "试试搜索其他关键词" : view.kind === "archived" ? "归档的任务会保留在这里" : taskScope !== "all" ? "切换筛选可查看其他任务" : workspace.projects.length ? "新建任务后会出现在相应视图" : "新建任务时会先引导创建项目"}</span>{!workspace.projects.length && !searchQuery.trim() && <StorageDiagnostics workspace={workspace} ready={ready} storageMessage={storageMessage} readTrace={readTrace} />}</div>}
+              {visibleTasks.length ? (display === "list" ? <ListView key={taskSort.key} sort={taskSort} projects={workspace.projects} tasks={sortedTasks} projectView={view.kind === "project"} selectedTaskId={selectedTaskId} selectedTaskIds={selectedTaskIds} onSelect={selectTask} onToggle={toggleTask} onTogglePin={togglePin} onMultiSelect={toggleMultiSelection} onSelectAll={selectAllVisible} onReorder={reorderVisibleTasks} onColorMark={(taskId, color) => commit((current) => setTaskColorMark(current, taskId, color))} /> : <BoardView projects={workspace.projects} tasks={visibleTasks} selectedTaskId={selectedTaskId} onSelect={selectTask} onToggle={toggleTask} onStatusChange={changeTaskStatus} />) : <div className="empty-workspace"><MagnifyingGlass /><strong>{searchQuery.trim() ? "没有匹配的任务" : view.kind === "archived" ? "还没有归档任务" : workspace.projects.length ? "这里还没有任务" : "从第一个项目开始"}</strong><span>{searchQuery.trim() ? "试试搜索其他关键词" : view.kind === "archived" ? "归档的任务会保留在这里" : taskScope !== "all" ? "切换筛选可查看其他任务" : workspace.projects.length ? "新建任务后会出现在相应视图" : "新建任务时会先引导创建项目"}</span>{!workspace.projects.length && !searchQuery.trim() && <StorageDiagnostics workspace={workspace} ready={ready} storageMessage={storageMessage} readTrace={readTrace} />}</div>}
             </div>
           </> : view.kind === "integration" ? <IntegrationView onStatusChange={acceptIntegrationStatus} /> : <SettingsView workspace={workspace} onImport={importWorkspace} />}
           <footer className="workspace-footer">
@@ -1107,6 +1043,8 @@ function StickyApp() {
   const [windowError, setWindowError] = useState<string | null>(null);
   const openingMainRef = useRef(false);
   const scrollbar = useAutoHideScrollbar<HTMLDivElement>();
+  const drag = usePointerTaskReorder(".sticky-task", ".sticky-body");
+  useEffect(registerPreviewNote, []);
   const openTaskBoard = async () => {
     if (openingMainRef.current) return;
     openingMainRef.current = true;
@@ -1121,7 +1059,9 @@ function StickyApp() {
       setOpeningMain(false);
     }
   };
-  const pinnedTasks = workspace.tasks.filter((task) => task.pinned);
+  const pinnedOrder = getStickyTaskOrder(workspace);
+  const tasksById = new Map(workspace.tasks.map((task) => [task.id, task]));
+  const pinnedTasks = pinnedOrder.map((taskId) => tasksById.get(taskId)!);
   const toggleTask = (taskId: string) => {
     const task = workspace.tasks.find((item) => item.id === taskId);
     if (!task) return;
@@ -1133,7 +1073,7 @@ function StickyApp() {
     const action = task.status === "done" ? "从便签重新打开" : "从便签完成任务";
     commit((current) => nextWorkspace(current, current.tasks.map((item) => item.id === taskId ? taskWithUserActivity(item, action, { status }) : item)));
   };
-  const unpin = (taskId: string) => commit((current) => nextWorkspace(current, current.tasks.map((task) => task.id === taskId ? taskWithUserActivity(task, "取消桌面置顶", { pinned: false }) : task)));
+  const unpin = (taskId: string) => commit((current) => setTaskPinned(current, taskId, false));
   return (
     <div className="sticky-window">
       <header className="sticky-header" data-tauri-drag-region="deep">
@@ -1142,13 +1082,16 @@ function StickyApp() {
       </header>
       <div className="sticky-body auto-hide-scrollbar" role="region" aria-label="桌面置顶任务" tabIndex={0} {...scrollbar}>
         {!loaded ? <div className="sticky-empty"><strong>{ready ? "无法读取本地任务" : "正在读取本地任务"}</strong><span>{ready ? storageMessage : "请稍候"}</span>{ready && <button type="button" onClick={() => void refresh()}>重试读取</button>}</div> : pinnedTasks.length ? pinnedTasks.map((task) => (
-          <article className={`sticky-task ${task.status === "done" ? "completed" : ""}`} key={task.id}>
+          <article className={`sticky-task ${task.status === "done" ? "completed" : ""} ${drag.dragPreview?.taskId === task.id ? "is-reordering" : ""} ${drag.dropIndicator?.taskId === task.id ? `drop-${drag.dropIndicator.position}` : ""}`} data-task-id={task.id} key={task.id}>
+            <TaskReorderHandle task={task} order={pinnedOrder} drag={drag} moveTask={(targetId, position) => commit((current) => moveStickyTask(current, task.id, targetId, position))} />
             <StatusButton task={task} onToggle={() => toggleTask(task.id)} />
-            <div><strong title={task.title}>{task.title}</strong><span>{workspace.projects.find((project) => project.id === task.projectId)?.name} · {taskDateLabel(task, currentDate)}</span></div>
+            <TaskColorMarkControl title={task.title} value={task.colorMark} onChange={(color) => commit((current) => setTaskColorMark(current, task.id, color))} />
+            <div className="sticky-task-copy"><strong title={task.title}>{task.title}</strong><span>{workspace.projects.find((project) => project.id === task.projectId)?.name} · {taskDateLabel(task, currentDate)}</span></div>
             <button className="sticky-unpin" onClick={() => unpin(task.id)} title="取消置顶"><PushPinSlash /></button>
           </article>
         )) : <div className="sticky-empty"><PushPin /><strong>还没有置顶任务</strong><span>在任务行点亮图钉即可置顶</span></div>}
       </div>
+      <TaskDragPreview preview={drag.dragPreview} />
       <footer className="sticky-footer"><button disabled={openingMain} aria-busy={openingMain} onClick={() => void openTaskBoard()}>{openingMain ? "正在打开……" : "打开任务台"}</button><span>拖动顶部可移动</span></footer>
       {storageState === "error" && <p className="sticky-storage-error" role="alert">{storageMessage}</p>}
       {completionNoticeTaskId && <NoticeDialog title="先确认验收标准" description="请打开任务台，在任务详情中逐项确认验收标准后再完成。" onClose={() => setCompletionNoticeTaskId(null)} />}

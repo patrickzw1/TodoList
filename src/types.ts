@@ -1,3 +1,5 @@
+import type { TaskColorMark } from "./task-color-marks";
+
 export type TaskStatus = "todo" | "in_progress" | "blocked" | "done";
 export type Priority = "low" | "medium" | "high";
 
@@ -45,6 +47,7 @@ export interface Task {
   createdAt?: string | null;
   updatedAt?: string | null;
   priority: Priority;
+  colorMark?: TaskColorMark | null;
   dueLabel: string;
   dueDate: string;
   tags: string[];
@@ -64,4 +67,5 @@ export interface Workspace {
   version: number;
   projects: Project[];
   tasks: Task[];
+  stickyTaskOrder?: string[];
 }

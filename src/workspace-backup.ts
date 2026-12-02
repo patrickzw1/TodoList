@@ -1,4 +1,5 @@
 import { boundedActivity, completionTime, isCompletionTimestamp, taskAuditTimes } from "./task-activity.ts";
+import { isTaskColorMark } from "./task-color-marks.ts";
 import type { AcceptanceCriterion, ActivityItem, ManagedFile, Project, Subtask, Task, Workspace } from "./types";
 
 export const BACKUP_SCHEMA_VERSION = 2;
@@ -126,6 +127,10 @@ function taskFrom(value: unknown, index: number): Task {
     dependencies: stringArray(item.dependencies, "任务依赖"),
     activity: boundedActivity(array(item.activity, "活动记录").map(activityFrom)),
   };
+  if (item.colorMark != null) {
+    if (!isTaskColorMark(item.colorMark)) throw new Error("任务颜色标注格式不正确");
+    task.colorMark = item.colorMark;
+  }
   if (!task.id.trim() || !task.title.trim()) throw new Error("备份中存在空的任务 ID 或标题");
   if (task.completedAt != null && !isCompletionTimestamp(task.completedAt)) throw new Error("任务完成时间必须是有效且包含时区的时间");
   task.completedAt = completionTime(task);
@@ -149,7 +154,10 @@ export function validateWorkspace(value: unknown): Workspace {
   if (taskIds.size !== tasks.length) throw new Error("备份中存在重复的任务 ID");
   const orphan = tasks.find((task) => !projectIds.has(task.projectId));
   if (orphan) throw new Error(`任务“${orphan.title}”引用了不存在的项目`);
-  return { version: integer(item.version, "任务库版本"), projects, tasks };
+  return {
+    version: integer(item.version, "任务库版本"), projects, tasks,
+    ...(item.stickyTaskOrder === undefined ? {} : { stickyTaskOrder: stringArray(item.stickyTaskOrder, "便签任务顺序") }),
+  };
 }
 
 export function createWorkspaceBackup(workspace: Workspace, exportedAt = Math.floor(Date.now() / 1000), appVersion = "0.2.2"): WorkspaceBackup {

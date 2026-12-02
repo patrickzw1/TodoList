@@ -373,7 +373,7 @@ impl SqliteTaskStore {
             Self::reconcile_task_times(&mut updated, Some(&current));
             updated.validate()?;
             updated.validate_completion_changes(&current)?;
-            Self::persist_transaction(&transaction, &updated, Some(&current))?;
+            Self::persist_transaction(&transaction, &mut updated, Some(&current))?;
             let now = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_err(|error| error.to_string())?
@@ -552,6 +552,7 @@ impl SqliteTaskStore {
                 }
                 workspace.trim_activity();
                 workspace.backfill_completed_at();
+                workspace.reconcile_sticky_task_order();
                 Ok(workspace)
             })
             .transpose()
@@ -573,10 +574,15 @@ impl SqliteTaskStore {
                 ));
             }
             bounded_workspace.validate_completion_changes(&current)?;
+            if bounded_workspace.sticky_task_order.is_empty() {
+                bounded_workspace
+                    .sticky_task_order
+                    .clone_from(&current.sticky_task_order);
+            }
         }
         Self::reconcile_task_times(&mut bounded_workspace, current.as_ref());
         bounded_workspace.validate()?;
-        Self::persist_transaction(&transaction, &bounded_workspace, current.as_ref())?;
+        Self::persist_transaction(&transaction, &mut bounded_workspace, current.as_ref())?;
         transaction.commit().map_err(|error| error.to_string())?;
         Ok(bounded_workspace)
     }
@@ -624,7 +630,7 @@ impl SqliteTaskStore {
         // Restoring a legacy backup preserves its data; subsequent completion
         // transitions are still checked by every ordinary write path.
         sync::reset(&transaction)?;
-        Self::persist_transaction(&transaction, &restored, current.as_ref())?;
+        Self::persist_transaction(&transaction, &mut restored, current.as_ref())?;
         transaction.commit().map_err(|error| error.to_string())?;
         Ok(restored)
     }
@@ -646,7 +652,7 @@ impl SqliteTaskStore {
         Self::reconcile_task_times(&mut updated, Some(&current));
         updated.validate()?;
         updated.validate_completion_changes(&current)?;
-        Self::persist_transaction(&transaction, &updated, Some(&current))?;
+        Self::persist_transaction(&transaction, &mut updated, Some(&current))?;
         transaction.commit().map_err(|error| error.to_string())?;
         Ok(updated)
     }
@@ -680,7 +686,7 @@ impl SqliteTaskStore {
         Self::reconcile_task_times(&mut updated, Some(&current));
         updated.validate()?;
         updated.validate_completion_changes(&current)?;
-        Self::persist_transaction(&transaction, &updated, Some(&current))?;
+        Self::persist_transaction(&transaction, &mut updated, Some(&current))?;
         transaction.commit().map_err(|error| error.to_string())?;
         Ok(OptionalMutationResult {
             workspace: updated,
@@ -741,7 +747,7 @@ impl SqliteTaskStore {
         Self::reconcile_task_times(&mut updated, Some(&current));
         updated.validate()?;
         updated.validate_completion_changes(&current)?;
-        Self::persist_transaction(&transaction, &updated, Some(&current))?;
+        Self::persist_transaction(&transaction, &mut updated, Some(&current))?;
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|error| error.to_string())?
@@ -775,9 +781,11 @@ impl SqliteTaskStore {
 
     fn persist_transaction(
         transaction: &Transaction<'_>,
-        workspace: &Workspace,
+        workspace: &mut Workspace,
         previous: Option<&Workspace>,
     ) -> Result<(), String> {
+        // Desktop and MCP writers both prune removed pins in the same transaction.
+        workspace.reconcile_sticky_task_order();
         let retained: std::collections::HashSet<_> = workspace
             .tasks
             .iter()
@@ -837,10 +845,85 @@ mod tests {
     use task_core::{ActivityItem, Priority, Project, Task, TaskStatus, MAX_TASK_ACTIVITY_ITEMS};
 
     #[test]
+    fn sticky_order_survives_legacy_load_restart_and_pin_lifecycle() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("sticky.sqlite");
+        let store = SqliteTaskStore::open(&path).unwrap();
+        let task = |id: &str, project_id: &str, pinned: bool| {
+            serde_json::json!({
+                "id": id, "projectId": project_id, "title": id, "description": "",
+                "status": "todo", "priority": "medium", "dueLabel": "", "dueDate": "9999-12-31",
+                "tags": [], "source": "user", "archived": false, "pinned": pinned, "version": 3,
+                "createdAt": "2026-11-30T03:45:00Z", "updatedAt": "2026-12-01T03:45:00Z",
+                "subtasks": [], "acceptanceCriteria": [], "dependencies": [], "activity": []
+            })
+        };
+        let legacy = serde_json::json!({
+            "version": 5,
+            "projects": [
+                {"id": "one", "name": "One", "color": "#a00"},
+                {"id": "two", "name": "Two", "color": "#00a"}
+            ],
+            "tasks": [task("new", "one", false), task("a", "one", true), task("b", "two", true)]
+        });
+        store.connection().unwrap().execute(
+            "INSERT INTO workspace_snapshot (id, version, payload_json, updated_at) VALUES (1, 5, ?1, 0)",
+            params![legacy.to_string()],
+        ).unwrap();
+
+        let mut reordered = store.load_workspace().unwrap().unwrap();
+        assert_eq!(reordered.sticky_task_order, ["a", "b"]);
+        let before_tasks = serde_json::to_value(&reordered.tasks).unwrap();
+        reordered.version += 1;
+        reordered.sticky_task_order.swap(0, 1);
+        store.save_workspace(&reordered).unwrap();
+        drop(store);
+
+        let store = SqliteTaskStore::open(&path).unwrap();
+        let loaded = store.load_workspace().unwrap().unwrap();
+        assert_eq!(loaded.sticky_task_order, ["b", "a"]);
+        assert_eq!(serde_json::to_value(&loaded.tasks).unwrap(), before_tasks);
+
+        let update_pins = |task_id: &str, pinned: bool, archived: bool| {
+            store
+                .mutate_workspace(|mut current| {
+                    let task = current
+                        .tasks
+                        .iter_mut()
+                        .find(|task| task.id == task_id)
+                        .unwrap();
+                    task.pinned = pinned;
+                    task.archived = archived;
+                    task.version += 1;
+                    current.version += 1;
+                    Ok(current)
+                })
+                .unwrap()
+        };
+        assert_eq!(
+            update_pins("new", true, false).sticky_task_order,
+            ["b", "a", "new"]
+        );
+        assert_eq!(
+            update_pins("b", false, true).sticky_task_order,
+            ["a", "new"]
+        );
+        assert_eq!(
+            update_pins("b", true, false).sticky_task_order,
+            ["a", "new", "b"]
+        );
+        assert_eq!(
+            store.load_workspace().unwrap().unwrap().sticky_task_order,
+            ["a", "new", "b"]
+        );
+    }
+
+    #[test]
     fn audit_times_cover_new_real_changes_no_ops_old_clients_and_restore() {
         let directory = tempfile::tempdir().unwrap();
         let store = SqliteTaskStore::open(directory.path().join("audit.sqlite")).unwrap();
         let empty = Workspace {
+            sticky_task_order: vec![],
             version: 1,
             projects: vec![Project {
                 id: "p".into(),
@@ -1088,6 +1171,7 @@ mod tests {
         ));
         let store = SqliteTaskStore::open(&database_path).expect("open store");
         let workspace = Workspace {
+            sticky_task_order: vec![],
             version: 7,
             projects: vec![Project {
                 id: "project-1".into(),
@@ -1131,6 +1215,7 @@ mod tests {
         let store = SqliteTaskStore::open(&database_path).expect("open store");
         store
             .save_workspace(&Workspace {
+                sticky_task_order: vec![],
                 version: 1,
                 projects: vec![Project {
                     id: "project-1".into(),
@@ -1170,6 +1255,7 @@ mod tests {
         let store = SqliteTaskStore::open(&database_path).expect("open store");
         store
             .save_workspace(&Workspace {
+                sticky_task_order: vec![],
                 version: 1,
                 projects: vec![Project {
                     id: "project-1".into(),
@@ -1221,6 +1307,7 @@ mod tests {
         std::fs::write(&source, b"source stays").unwrap();
         store
             .save_workspace(&Workspace {
+                sticky_task_order: vec![],
                 version: 1,
                 projects: vec![Project {
                     id: "project-1".into(),
@@ -1237,6 +1324,7 @@ mod tests {
                     created_at: None,
                     updated_at: None,
                     priority: Priority::Medium,
+                    color_mark: None,
                     due_label: "未安排".into(),
                     due_date: "9999-12-31".into(),
                     tags: vec![],
@@ -1307,6 +1395,7 @@ mod tests {
             .collect();
         store
             .save_workspace(&Workspace {
+                sticky_task_order: vec![],
                 version: 1,
                 projects: vec![Project {
                     id: "project-1".into(),
@@ -1323,6 +1412,7 @@ mod tests {
                     created_at: None,
                     updated_at: None,
                     priority: Priority::Medium,
+                    color_mark: None,
                     due_label: "Today".into(),
                     due_date: "2026-09-04".into(),
                     tags: vec![],
@@ -1363,6 +1453,7 @@ mod tests {
         let store = SqliteTaskStore::open(&database_path).expect("open store");
         store
             .save_workspace(&Workspace {
+                sticky_task_order: vec![],
                 version: 1,
                 projects: vec![],
                 tasks: vec![],
@@ -1435,6 +1526,7 @@ mod tests {
                 .as_nanos()
         ));
         let workspace = Workspace {
+            sticky_task_order: vec![],
             version: 3,
             projects: vec![Project {
                 id: "project-1".into(),

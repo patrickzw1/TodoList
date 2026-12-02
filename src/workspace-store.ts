@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { seedWorkspace } from "./seed";
 import { boundedActivity, completionTime, taskAuditTimes } from "./task-activity";
 import { validateWorkspaceCompletion } from "./task-validation";
+import { getStickyTaskOrder } from "./workspace-actions";
 import type { Task, Workspace } from "./types";
 
 const STORAGE_KEY = "todolist-workspace-v1";
@@ -75,7 +76,7 @@ function readBrowserWorkspace(): Workspace {
     if (!isTauriRuntime()) throw error;
     return structuredClone(emptyWorkspace);
   }
-  if (!saved) return structuredClone(browserInitialWorkspace());
+  if (!saved) return withStickyTaskOrder(structuredClone(browserInitialWorkspace()));
   try { return normalizeWorkspace(JSON.parse(saved) as Workspace); } catch { return structuredClone(emptyWorkspace); }
 }
 
@@ -83,8 +84,15 @@ function browserInitialWorkspace() {
   return new URLSearchParams(window.location.search).get("demo") === "1" ? seedWorkspace : emptyWorkspace;
 }
 
+function withStickyTaskOrder(workspace: Workspace): Workspace {
+  const stickyTaskOrder = getStickyTaskOrder(workspace);
+  return stickyTaskOrder.length || workspace.stickyTaskOrder?.length
+    ? { ...workspace, stickyTaskOrder }
+    : workspace;
+}
+
 function normalizeWorkspace(workspace: Workspace): Workspace {
-  return {
+  return withStickyTaskOrder({
     ...workspace,
     tasks: workspace.tasks.map((task) => ({
       ...task,
@@ -98,7 +106,7 @@ function normalizeWorkspace(workspace: Workspace): Workspace {
       attachments: task.attachments ?? [],
       images: task.images ?? [],
     })),
-  };
+  });
 }
 
 function cacheWorkspace(workspace: Workspace, announce = false) {
@@ -286,20 +294,30 @@ export function useWorkspace(pollForExternalChanges = false) {
     };
   }, [applyWorkspace, pollForExternalChanges, refreshIfChanged]);
 
-  const commit = useCallback((updater: WorkspaceUpdater, restore = false) => {
-    if (!loadedRef.current) return;
-    const previous = workspaceRef.current;
+  const commit = useCallback((apply: WorkspaceUpdater, restore = false) => {
+    if (!loadedRef.current) return false;
+    const updater = (current: Workspace) => {
+      const next = apply(current);
+      return next === current ? current : withStickyTaskOrder(next);
+    };
+    const desktop = isDesktopHost();
+    let previous = workspaceRef.current;
     let optimistic: Workspace;
     try {
+      // A storage event from the other browser window may still be queued.
+      if (!desktop) previous = readBrowserWorkspace();
       optimistic = updater(previous);
-      if (optimistic === previous) return;
+      if (optimistic === previous) {
+        if (!desktop && previous.version !== workspaceRef.current.version) applyWorkspace(previous, false);
+        return false;
+      }
       if (!restore) validateWorkspaceCompletion(previous, optimistic);
     } catch (error) {
       recordFrontend("save_failed");
       saveErrorRef.current = true;
       setStorageState("error");
       setStorageMessage(`保存失败：${errorText(error)}`);
-      return;
+      return false;
     }
     changeEpochRef.current += 1;
     pendingWritesRef.current += 1;
@@ -308,19 +326,20 @@ export function useWorkspace(pollForExternalChanges = false) {
     setStorageState("saving");
     setStorageMessage("正在保存");
 
-    if (!isDesktopHost()) {
+    if (!desktop) {
       try {
         cacheWorkspace(optimistic, true);
         setStorageState("saved");
         setStorageMessage("本地已保存");
+        return true;
       } catch (error) {
         applyWorkspace(previous, false);
         setStorageState("error");
         setStorageMessage(`保存失败：${errorText(error)}`);
+        return false;
       } finally {
         pendingWritesRef.current -= 1;
       }
-      return;
     }
 
     const queued = pendingWritesRef.current > 1;
@@ -366,7 +385,8 @@ export function useWorkspace(pollForExternalChanges = false) {
       setStorageState("error");
       setStorageMessage(`保存失败：${errorText(error)}`);
     });
-  }, [applyWorkspace, refresh]);
+    return true;
+  }, [applyWorkspace]);
 
   return { workspace, ready, loaded, commit, refresh, storageState, storageMessage, readTrace };
 }

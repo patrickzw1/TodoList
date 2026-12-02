@@ -362,7 +362,7 @@ impl SqliteTaskStore {
         if receipt.len() > 32768 {
             return Err("mutation receipt exceeds 32 KiB; reduce the number of edits".into());
         }
-        Self::persist_transaction(&tx, &updated, Some(&current))?;
+        Self::persist_transaction(&tx, &mut updated, Some(&current))?;
         tx.execute("INSERT INTO mcp_idempotency(operation,request_id,request_fingerprint,entity_id,created_at) VALUES(?1,?2,?3,?4,?5)",params![operation,request_id,fingerprint,receipt,chrono::Utc::now().timestamp()]).map_err(|e|e.to_string())?;
         tx.execute("DELETE FROM mcp_idempotency WHERE rowid IN (SELECT rowid FROM mcp_idempotency ORDER BY rowid DESC LIMIT -1 OFFSET ?1)",params![MAX_IDEMPOTENCY_RECORDS]).map_err(|e|e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;

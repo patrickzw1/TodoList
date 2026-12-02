@@ -6,7 +6,7 @@ export const MAX_TASK_ACTIVITY_ITEMS = 100;
 export const DEFAULT_VISIBLE_ACTIVITY_ITEMS = 4;
 
 const harmlessLegacyActions = new Set([
-  "创建任务", "更新子任务", "更新验收标准", "置顶到桌面", "取消桌面置顶",
+  "创建任务", "更新子任务", "更新验收标准", "置顶到桌面", "取消桌面置顶", "设置颜色标注", "清除颜色标注",
   "归档任务", "恢复归档任务", "批量归档任务", "项目删除前转移任务",
   "添加图片", "添加附件", "移除图片", "移除附件",
 ]);

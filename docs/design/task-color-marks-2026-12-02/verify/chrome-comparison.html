@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>任务颜色标注 · 选稿与实测</title>
+  <link rel="stylesheet" href="../../design.css">
+  <style>
+    main{max-width:1600px}
+    .comparison{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+    figure{margin:0}
+    figcaption{margin:6px 0 18px}
+    .frame{display:block;width:100%;aspect-ratio:1586/992;border:1px solid #d9d5c8;border-radius:8px;background:#f7f1e6}
+    .frame.actual{position:relative}
+    .actual img{position:absolute;border-radius:6px;box-shadow:0 0 0 1px #d9d5c8}
+    .actual .list{top:6.35%;left:1.95%;width:68.10%}
+    .actual .note{top:19.96%;left:70.99%;width:27.62%}
+    .note-checks{display:flex;flex-wrap:wrap;gap:20px}
+    .note-checks img{display:block;width:min(320px,100%);height:auto}
+    @media(max-width:730px){.comparison{grid-template-columns:1fr}}
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <p class="meta"><a href="../index.html">任务颜色标注</a> · TodoList 0.2.26</p>
+    <h1>选稿与实测</h1>
+    <p>选稿和实际浏览器用同一组「山径地图」任务。工作台截图为 1080 × 866，便签截图为 438 × 476，设备缩放为 1。</p>
+  </header>
+  <section class="comparison" aria-label="标题短色线选稿与实际截图">
+    <figure>
+      <a href="../images/title-stripe.png"><img class="frame" src="../images/title-stripe.png" alt="已确认选稿，列表与便签的任务标题前都有短色线"></a>
+      <figcaption>选定稿 · 标题前的短色线</figcaption>
+    </figure>
+    <figure>
+      <div class="frame actual">
+        <a href="chrome-list-1080x866.png"><img class="list" src="chrome-list-1080x866.png" alt="实际列表中天空蓝色板定位在标题末端右侧"></a>
+        <a href="chrome-note-438x476.png"><img class="note" src="chrome-note-438x476.png" alt="实际便签沿用同样的色线、暖色背景和六点拖柄"></a>
+      </div>
+      <figcaption>Chrome 实测 · 短色线为 4 × 21 像素，颜色按钮为 24 × 30 像素</figcaption>
+    </figure>
+  </section>
+  <section>
+    <h2>窄便签</h2>
+    <div class="note-checks">
+      <figure><a href="chrome-note-menu-320x330.png"><img src="chrome-note-menu-320x330.png" alt="320 像素宽的便签，色板全部位于视口内"></a><figcaption>颜色菜单</figcaption></figure>
+      <figure><a href="chrome-note-drag-320x330.png"><img src="chrome-note-drag-320x330.png" alt="320 像素宽的便签，六点拖柄拖动时有预览和落点线"></a><figcaption>拖动排序</figcaption></figure>
+    </div>
+    <p><a href="chrome-results.json">Chrome 双窗口验收记录</a> · <a href="windows-sticky-results.json">Windows 便签验收记录</a></p>
+  </section>
+</main>
+</body>
+</html>

@@ -1,0 +1,75 @@
+{
+  "build": "todolist/0.2.26/development",
+  "fixture": {
+    "storage": "Temporary isolated SQLite database",
+    "projects": 2,
+    "tasks": 3
+  },
+  "windows": {
+    "systemSnapEnabled": true,
+    "originalSize": [
+      376,
+      339
+    ],
+    "before": {
+      "left": [
+        1294,
+        1399
+      ],
+      "right": [
+        1294,
+        1399
+      ],
+      "top": [
+        2576,
+        1408
+      ],
+      "topLeft": [
+        1294,
+        703
+      ]
+    },
+    "after": {
+      "left": [
+        376,
+        339
+      ],
+      "right": [
+        376,
+        339
+      ],
+      "top": [
+        376,
+        339
+      ],
+      "topLeft": [
+        376,
+        339
+      ]
+    },
+    "allFourDragsMovedWindow": true,
+    "maximizedAfterEdgeDrag": false,
+    "manualBorderResize": [
+      424,
+      379
+    ]
+  },
+  "pinning": {
+    "oneNativeWindowAcrossThreePins": true,
+    "webviewDocumentPreserved": true,
+    "minimizedNoteStayedMinimized": true,
+    "explicitOpenRestoredNote": true
+  },
+  "order": {
+    "keyboardAndPointerTested": true,
+    "preservedAcrossNoteCloseAndAppRestart": true,
+    "mainTaskOrderAndTaskVersionsPreserved": true
+  },
+  "colorMarks": {
+    "setInNote": "coral",
+    "changedInList": "sky",
+    "clearSyncedBetweenWindows": true,
+    "mcpUpdatePreservedColorAndOrder": true,
+    "backupRestoreAndProcessRestartPreservedColorAndOrder": true
+  }
+}

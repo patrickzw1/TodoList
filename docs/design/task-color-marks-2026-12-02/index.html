@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>任务颜色标注 · TodoList</title>
+  <link rel="stylesheet" href="../design.css">
+  <style>main{max-width:1060px}.marks figure{margin:24px 0}.marks img{display:block;width:100%;height:auto;border:1px solid #d9d5c8;border-radius:8px}.marks figcaption{margin-top:6px}</style>
+</head>
+<body>
+<main>
+  <header>
+    <p class="meta"><a href="../index.html">设计索引</a> · 2026-12-02</p>
+    <h1>任务颜色标注</h1>
+    <p>在任务列表和桌面便签中，用同一种标记认出同一条任务。进度环专门表示子任务进度和父任务完成状态。</p>
+  </header>
+  <section>
+    <h2>如何使用</h2>
+    <p>从任务行打开「颜色标注」，选一个颜色或清除已有标注。更改后，列表和便签显示同一个结果。旧任务从无标注开始。</p>
+  </section>
+  <section class="marks">
+    <h2>标注位置与样式</h2>
+    <p>已选第 1 张。进度环与任务标题之间的一条短色线表示任务标注，列表和桌面便签共用选色。项目名旁的圆点表示项目颜色。</p>
+    <figure><a href="images/title-stripe.png"><img src="images/title-stripe.png" alt="任务标题前有短竖色线，桌面便签沿用同一位置" loading="lazy"></a><figcaption><strong>已选 · 1 · 标题前的短色线</strong></figcaption></figure>
+    <figure><a href="images/row-outline.png"><img src="images/row-outline.png" alt="整条任务的细边框显示标注颜色，选中态保留浅底色" loading="lazy"></a><figcaption>2 · 整行细边框</figcaption></figure>
+    <figure><a href="images/named-swatch.png"><img src="images/named-swatch.png" alt="任务标题或便签的第二行以小色点和色名展示分类" loading="lazy"></a><figcaption>3 · 带名字的小色签</figcaption></figure>
+  </section>
+  <section>
+    <h2>实现验收</h2>
+    <p><a href="verify/chrome-comparison.html">选稿与实际截图并排对照</a> · <a href="verify/chrome-results.json">Chrome 双窗口验收记录</a></p>
+    <p><a href="verify/chrome-list-1080x866.png">任务列表选色</a> · <a href="verify/chrome-note-438x476.png">桌面便签</a> · <a href="verify/chrome-note-menu-320x330.png">窄便签选色</a></p>
+    <p>Windows 开启系统吸附时，便签从标题拖到左边、右边、顶部和左上角后均保持 376 × 339 像素。拖动边框可以调整到 424 × 379 像素。隔离测试同时验证了跨窗口标注、备份恢复和重开后的排序。<a href="verify/windows-sticky-results.json">验收记录</a></p>
+  </section>
+</main>
+</body>
+</html>

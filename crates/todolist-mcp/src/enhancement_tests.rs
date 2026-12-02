@@ -777,3 +777,30 @@ fn synthetic_response_byte_comparison() {
     assert!(bytes(&compact15) < bytes(&full15));
     assert!(bytes(&write) < 1000);
 }
+
+#[test]
+fn unrelated_mcp_edit_preserves_desktop_mark_and_note_order() {
+    let (s, _root) = setup(2);
+    s.store
+        .mutate_workspace(|mut workspace| {
+            workspace.tasks[0].color_mark = Some(task_core::TaskColorMark::Coral);
+            workspace.tasks[0].pinned = true;
+            workspace.tasks[1].pinned = true;
+            workspace.sticky_task_order = vec!["t1".into(), "t0".into()];
+            workspace.version += 1;
+            Ok(workspace)
+        })
+        .unwrap();
+    good(call(
+        &s,
+        "update_task",
+        json!({"task_id":"t0","expected_version":1,"title":"Renamed","request_id":"color-roundtrip"}),
+    ));
+    let updated = s.store.load_workspace().unwrap().unwrap();
+    assert_eq!(updated.tasks[0].title, "Renamed");
+    assert_eq!(
+        updated.tasks[0].color_mark,
+        Some(task_core::TaskColorMark::Coral)
+    );
+    assert_eq!(updated.sticky_task_order, ["t1", "t0"]);
+}

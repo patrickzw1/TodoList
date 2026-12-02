@@ -194,6 +194,7 @@ mod tests {
 
     fn workspace() -> Workspace {
         Workspace {
+            sticky_task_order: vec![],
             version: 4,
             projects: vec![Project {
                 id: "project-1".into(),

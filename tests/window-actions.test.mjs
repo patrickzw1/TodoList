@@ -65,12 +65,37 @@ test("sticky opening failure propagates instead of continuing as successful", as
   await assert.rejects(() => openStickyWindow(true), /sticky creation failed/);
 });
 
-test("web sticky mode opens a named note without minimizing or closing the browser", async () => {
+test("passive web pins reuse the open note without navigating or focusing it", async () => {
   const calls = [];
+  let focused = 0;
+  const note = { closed: false, focus: () => { focused += 1; } };
   window.close = () => { assert.fail("web preview must remain open"); };
-  window.open = (...args) => { calls.push(args); return {}; };
-  await openStickyWindow(true);
+  window.open = (...args) => { calls.push(args); return note; };
+  await Promise.all([openStickyWindow(), openStickyWindow(), openStickyWindow()]);
   assert.deepEqual(calls, [["/?mode=sticky", "todolist-sticky", "popup,width=370,height=470"]]);
+  assert.equal(focused, 0);
+  await openStickyWindow(true);
+  assert.equal(calls.length, 1);
+  assert.equal(focused, 1);
+  note.closed = true;
+  await openStickyWindow();
+  assert.equal(calls.length, 2);
+});
+
+test("a refreshed browser workbench detects the existing note before passive pinning", async () => {
+  window.navigator = { locks: { query: async () => ({ held: [{ name: "todolist-sticky" }] }) } };
+  window.open = () => { assert.fail("passive pin must not activate a named popup lookup"); };
+  await openStickyWindow();
+});
+
+test("a workbench reopened from its note adopts the opener without navigating it", async () => {
+  let focused = 0;
+  window.opener = { name: "todolist-sticky", closed: false, focus: () => { focused += 1; } };
+  window.open = () => { assert.fail("existing opener is the note"); };
+  await openStickyWindow();
+  assert.equal(focused, 0);
+  await openStickyWindow(true);
+  assert.equal(focused, 1);
 });
 
 test("web sticky popup blocking is reported to the main UI", async () => {
@@ -104,7 +129,7 @@ test("split detail leaves the adjacent workspace interactive and full-width deta
   assert.match(app, /<main className="workspace-panel" inert=\{listHidden\}>/);
   assert.match(styles, /\.workbench-layout\.has-detail \{[^}]*grid-template-columns: minmax\(0, 1fr\) clamp/);
   assert.match(styles, /\.detail-expanded > \.workspace-panel \{[^}]*visibility: hidden/);
-  assert.doesNotMatch(app, /detail-backdrop|OutsideDetailInteraction|handleOutsideDetailClick/);
+  assert.doesNotMatch(app, /detail-backdrop/);
   assert.doesNotMatch(app, /onWheel|WheelEvent|dispatchEvent\([^)]*wheel/i);
 });
 
@@ -120,6 +145,14 @@ test("task detail keeps header and footer outside its independent scroll region"
   assert.match(styles, /\.detail-header \{[^}]*flex: 0 0 auto;/);
   assert.match(styles, /\.detail-scroll \{[^}]*flex: 1 1 auto;[^}]*min-height: 0;[^}]*overflow: auto;/);
   assert.match(styles, /\.detail-actions \{[^}]*flex: 0 0 auto;/);
+});
+
+test("task detail exposes the direct width, pin, edit and close controls in header order", async () => {
+  const app = await readFile(new URL("../src/App.tsx", import.meta.url), "utf8");
+  const header = app.slice(app.indexOf('className="detail-title-actions"'), app.indexOf('<h2 id={titleId}'));
+  assert.match(header, /onClick=\{onToggleWidth\} aria-label=\{widthLabel\} aria-pressed=\{expanded\}/);
+  assert.match(header, /onToggleWidth[\s\S]*!task\.archived[\s\S]*onTogglePin[\s\S]*onClick=\{onEdit\} aria-label="编辑任务"[\s\S]*onClick=\{onClose\} aria-label="关闭详情"/);
+  assert.doesNotMatch(header, /<WorkbenchPopover/);
 });
 
 test("real overflow regions and editor textareas use the shared scrollbar treatment", async () => {

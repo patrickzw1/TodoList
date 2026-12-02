@@ -93,6 +93,17 @@ pub struct ManagedFile {
     pub added_at: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TaskColorMark {
+    Coral,
+    Sky,
+    Amber,
+    Forest,
+    Violet,
+    Slate,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Task {
@@ -108,6 +119,8 @@ pub struct Task {
     #[serde(default)]
     pub updated_at: Option<String>,
     pub priority: Priority,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_mark: Option<TaskColorMark>,
     pub due_label: String,
     pub due_date: String,
     pub tags: Vec<String>,
@@ -190,6 +203,8 @@ impl Task {
                                 | "更新验收标准"
                                 | "置顶到桌面"
                                 | "取消桌面置顶"
+                                | "设置颜色标注"
+                                | "清除颜色标注"
                                 | "归档任务"
                                 | "恢复归档任务"
                                 | "批量归档任务"
@@ -238,6 +253,8 @@ impl Task {
                 | "更新验收标准"
                 | "置顶到桌面"
                 | "取消桌面置顶"
+                | "设置颜色标注"
+                | "清除颜色标注"
                 | "归档任务"
                 | "恢复归档任务"
                 | "批量归档任务"
@@ -270,9 +287,30 @@ pub struct Workspace {
     pub version: u64,
     pub projects: Vec<Project>,
     pub tasks: Vec<Task>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sticky_task_order: Vec<String>,
 }
 
 impl Workspace {
+    /// Keep pinned tasks in their saved note order, then append new pins in
+    /// snapshot order. Legacy workspaces start with an empty saved order.
+    pub fn reconcile_sticky_task_order(&mut self) {
+        let mut pinned: HashSet<_> = self
+            .tasks
+            .iter()
+            .filter(|task| task.pinned && !task.archived)
+            .map(|task| task.id.as_str())
+            .collect();
+        self.sticky_task_order
+            .retain(|id| pinned.remove(id.as_str()));
+        self.sticky_task_order.extend(
+            self.tasks
+                .iter()
+                .filter(|task| pinned.remove(task.id.as_str()))
+                .map(|task| task.id.clone()),
+        );
+    }
+
     /// Reorder one complete project/archive group while leaving every other
     /// task in its existing slot. Task contents and task versions are untouched.
     pub fn reorder_tasks(
@@ -425,6 +463,7 @@ mod tests {
     #[test]
     fn rejects_tasks_that_reference_missing_projects() {
         let workspace = Workspace {
+            sticky_task_order: vec![],
             version: 1,
             projects: vec![],
             tasks: vec![Task {
@@ -437,6 +476,7 @@ mod tests {
                 created_at: None,
                 updated_at: None,
                 priority: Priority::Medium,
+                color_mark: None,
                 due_label: "Today".into(),
                 due_date: "2026-09-01".into(),
                 tags: vec![],
@@ -494,6 +534,7 @@ mod tests {
             created_at: None,
             updated_at: None,
             priority: Priority::Medium,
+            color_mark: None,
             due_label: "Today".into(),
             due_date: "2026-09-04".into(),
             tags: vec![],
@@ -559,6 +600,7 @@ mod tests {
             created_at: None,
             updated_at: None,
             priority: Priority::Medium,
+            color_mark: None,
             due_label: "Today".into(),
             due_date: "2026-09-07".into(),
             tags: vec![],
@@ -578,6 +620,7 @@ mod tests {
     #[test]
     fn reorders_only_the_requested_group_without_changing_task_versions() {
         let mut workspace = Workspace {
+            sticky_task_order: vec![],
             version: 7,
             projects: vec![
                 Project {
@@ -622,6 +665,7 @@ mod tests {
     #[test]
     fn rejects_incomplete_duplicate_and_cross_group_orders_without_partial_changes() {
         let workspace = Workspace {
+            sticky_task_order: vec![],
             version: 3,
             projects: vec![
                 Project {
@@ -669,6 +713,7 @@ mod tests {
     #[test]
     fn rejects_reorder_when_workspace_version_cannot_increment_safely() {
         let mut workspace = Workspace {
+            sticky_task_order: vec![],
             version: MAX_SAFE_INTEGER,
             projects: vec![Project {
                 id: "p1".into(),
