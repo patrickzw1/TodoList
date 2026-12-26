@@ -181,6 +181,7 @@ pub fn read_workspace_backup(path: String) -> Result<WorkspaceBackup, String> {
             backup.schema_version, BACKUP_SCHEMA_VERSION, LEGACY_BACKUP_SCHEMA_VERSION
         ));
     }
+    backup.workspace.validate_daily_state()?;
     backup.workspace.trim_activity();
     validate_workspace(&backup.workspace)?;
     validate_managed_payloads(&backup)?;
@@ -195,6 +196,8 @@ mod tests {
     fn workspace() -> Workspace {
         Workspace {
             sticky_task_order: vec![],
+            daily_plan: vec![],
+            ai_updates: vec![],
             version: 4,
             projects: vec![Project {
                 id: "project-1".into(),
@@ -203,6 +206,64 @@ mod tests {
             }],
             tasks: vec![],
         }
+    }
+
+    #[test]
+    fn daily_plan_and_updates_survive_backup_and_sqlite_restore() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory
+            .path()
+            .join("daily.json")
+            .to_string_lossy()
+            .into_owned();
+        let mut state = workspace();
+        for id in ["first", "second"] {
+            state.tasks.push(serde_json::from_value(serde_json::json!({
+                "id": id, "projectId": "project-1", "title": id, "description": "",
+                "status": "in_progress", "priority": "medium", "dueLabel": "12月31日", "dueDate": "2026-12-31",
+                "tags": [], "source": "手动创建", "archived": false, "pinned": false, "version": 1,
+                "subtasks": [], "acceptanceCriteria": [], "dependencies": [],
+                "activity": [{"id":"event","actor":"codex","action":"Codex 更新任务","at":"2026-12-26T11:00:00Z"}]
+            })).unwrap());
+            let mut update = task_core::AiUpdate::for_event(
+                id,
+                "event",
+                vec![task_core::UpdateChange {
+                    field: "状态".into(),
+                    before: Some("待开始".into()),
+                    after: Some("进行中".into()),
+                }],
+            );
+            update.unread = id == "first";
+            state.ai_updates.push(update);
+        }
+        for id in ["second", "first"] {
+            state.daily_plan.push(task_core::PlanEntry {
+                task_id: id.into(),
+                date: "2026-12-26".into(),
+            });
+        }
+        export_workspace_backup_to_root(directory.path(), path.clone(), state.clone()).unwrap();
+        let mut imported = read_workspace_backup(path.clone()).unwrap().workspace;
+        let database = directory.path().join("fixture.sqlite");
+        let store = task_store_sqlite::SqliteTaskStore::open(&database).unwrap();
+        let prior = store.save_workspace(&workspace()).unwrap();
+        imported.version = prior.version + 1;
+        store.restore_workspace(&imported).unwrap();
+        drop(store);
+        let reopened = task_store_sqlite::SqliteTaskStore::open(&database).unwrap();
+        let loaded = reopened.load_workspace().unwrap().unwrap();
+        assert_eq!(loaded.daily_plan, state.daily_plan);
+        assert_eq!(loaded.ai_updates, state.ai_updates);
+        assert_eq!(loaded.tasks[0].due_date, "2026-12-31");
+
+        let mut broken: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        broken["workspace"]["aiUpdates"][0]["activityId"] = serde_json::json!("missing");
+        fs::write(&path, serde_json::to_vec(&broken).unwrap()).unwrap();
+        assert!(read_workspace_backup(path)
+            .unwrap_err()
+            .contains("Invalid AI update reference"));
     }
 
     #[test]

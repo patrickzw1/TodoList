@@ -42,6 +42,16 @@ test("web preview reopens the task board when its opener was closed or absent", 
   }
 });
 
+test("an explicit demo uses its own board and sticky note when opened in separate windows", async () => {
+  window.location = { search: "?demo=1" };
+  const calls = [];
+  window.open = (...args) => { calls.push(args); return { focus() {} }; };
+  await openStickyWindow();
+  await openMainWindow();
+  assert.deepEqual(calls[0].slice(0, 2), ["/?mode=sticky&demo=1", "todolist-demo-sticky"]);
+  assert.deepEqual(calls[1], ["/?demo=1", "todolist-demo-main"]);
+});
+
 test("web preview reports popup blocking instead of silently succeeding", async () => {
   window.open = () => null;
   await assert.rejects(openMainWindow, /浏览器阻止/);

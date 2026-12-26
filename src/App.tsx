@@ -1,6 +1,6 @@
 import {
   Archive, ArrowCounterClockwise, ArrowUp, CaretDown, CheckCircle, Circle, Columns, CornersIn, CornersOut, DotsThree, Flag, Folder, Gear, LinkSimple,
-  List, LockKey, MagnifyingGlass, Minus, Note, Notebook, PencilSimple, Plus, PushPin, PushPinSlash, SlidersHorizontal, Trash, X,
+  List, LockKey, MagnifyingGlass, Minus, Note, Sidebar, PencilSimple, Plus, PushPin, PushPinSlash, SlidersHorizontal, Trash, X,
 } from "@phosphor-icons/react";
 import { isTauri, invoke } from "@tauri-apps/api/core";
 import { FormEvent, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -10,11 +10,11 @@ import { hasAIIntegrationUpdate, sidebarAIIntegrationPresentation, type AIIntegr
 import { DataBackupCard } from "./DataBackupCard";
 import { TaskFileSections } from "./TaskFiles";
 import { SoftwareUpdateCard, SoftwareUpdateProvider, useSoftwareUpdate } from "./SoftwareUpdateCard";
-import { isOverdue, localIsoDate, todayHeading } from "./date-utils";
+import { isOverdue, localIsoDate, UNSCHEDULED_DUE_DATE } from "./date-utils";
 import { activityItemsForDetail, completionDateTime, completionTime, taskAuditTimes, formatActivityTime, taskDateLabel, taskWithUserActivity } from "./task-activity";
 import { resolveDefaultProjectId } from "./task-creation";
-import { calendarDateLabel, filterTaskScope, searchTasks, tasksForView, sortTasks, taskListDate, taskScopeLabels, taskSortLabels, parseTaskSort, type TaskScope, type TaskSort, type TaskSortKey, type TaskListView } from "./task-filtering";
-import { ConfirmDialog, ModalFrame, NoticeDialog, ProjectDeletionDialog, ProjectEditorDialog, TaskEditorDialog, type TaskEdits } from "./dialogs";
+import { calendarDateLabel, visibleTasksForList, sortTasks, taskListDate, taskScopeLabels, taskSortLabels, parseTaskSort, type TaskScope, type TaskSort, type TaskSortKey } from "./task-filtering";
+import { ConfirmDialog, ModalFrame, NoticeDialog, ProjectDeletionDialog, ProjectEditorDialog, TaskEditorDialog } from "./dialogs";
 import { closeCurrentWindow, openMainWindow, openStickyWindow, registerPreviewNote } from "./window-actions";
 import { TaskDragPreview, TaskReorderHandle, usePointerTaskReorder } from "./task-reorder";
 import { TaskColorMarkControl } from "./TaskColorMarkControl";
@@ -22,18 +22,17 @@ import type { TaskColorMark } from "./task-color-marks";
 import { useWorkspace, type WorkspaceReadTrace } from "./workspace-store";
 import { importedWorkspaceForSave, remapManagedFileStorageKeys, type WorkspaceBackup } from "./workspace-backup";
 import { useAutoHideScrollbar } from "./use-auto-hide-scrollbar";
+import { aiUpdates, captureIdea, dayOffset, inboxTasks, scheduleTask } from "./daily-planning";
+import { DailyPanel } from "./DailyPanel";
+import { DailySidebar, isDailyView, type View } from "./DailySidebar";
+import { QuickCapture } from "./QuickCapture";
 import { WorkbenchPopover } from "./WorkbenchPopover";
 import { validateTaskCompletion } from "./task-validation";
-import { checklistEditsOnLatest } from "./task-checklists";
+import { checklistEditsOnLatest, type TaskEditorPatch } from "./task-checklists";
 import {
-  addManagedFile, archiveTasksById, deleteArchivedTasksById, deleteProjectWithTasks, moveProjectTasks,
+  addManagedFile, applyTaskBatch, deleteArchivedTasksById, deleteProjectWithTasks, editTask, moveProjectTasks,
   getStickyTaskOrder, moveProjectTasksToNewProject, moveStickyTask, moveTaskRelative, reconcileSelectedTaskIds, removeManagedFile, reorderTaskSubset, setTaskColorMark, setTaskPinned,
 } from "./workspace-actions";
-
-type View =
-  | TaskListView
-  | { kind: "integration" }
-  | { kind: "settings" };
 
 type PendingDeletion =
   | { kind: "task"; taskId: string }
@@ -64,11 +63,14 @@ function nextWorkspace(workspace: Workspace, tasks: Task[]): Workspace {
 function useCurrentDate() {
   const [current, setCurrent] = useState(() => new Date());
   useEffect(() => {
-    const timer = window.setInterval(() => {
+    const refreshDate = () => {
       const next = new Date();
-      setCurrent((previous) => localIsoDate(previous) === localIsoDate(next) ? previous : next);
-    }, 60_000);
-    return () => window.clearInterval(timer);
+      setCurrent((previous) => localIsoDate(previous) === localIsoDate(next)
+        && previous.getTimezoneOffset() === next.getTimezoneOffset() ? previous : next);
+    };
+    const timer = window.setInterval(refreshDate, 60_000);
+    window.addEventListener("focus", refreshDate);
+    return () => { window.clearInterval(timer); window.removeEventListener("focus", refreshDate); };
   }, []);
   return current;
 }
@@ -100,53 +102,18 @@ function StatusButton({ task, onToggle }: { task: Task; onToggle: () => void }) 
   );
 }
 
-function WorkbenchNav({ projects, view, currentVersion, updateAvailable, integrationStatus, integrationError, openingSticky, onOpenSticky, onView, onCreateProject, onEditProject }: {
-  projects: Project[]; view: View; currentVersion: string; updateAvailable: boolean; integrationStatus: AIIntegrationStatus[] | null; integrationError: string; openingSticky: boolean; onOpenSticky: () => void; onView: (view: View) => void; onCreateProject: () => void; onEditProject: (projectId: string) => void;
-}) {
-  const integrationCopy = sidebarAIIntegrationPresentation(integrationStatus, integrationError);
-  const integrationUpdate = hasAIIntegrationUpdate(integrationStatus);
-  return (
-    <header className="workbench-bar">
-      <div className="brand"><Notebook aria-hidden="true" />任务台</div>
-      <nav className="main-nav" aria-label="主要导航">
-        <button aria-current={view.kind === "today" ? "page" : undefined} onClick={() => onView({ kind: "today" })}>今日</button>
-        <button aria-current={view.kind === "all" ? "page" : undefined} onClick={() => onView({ kind: "all" })}>全部</button>
-        <button aria-current={view.kind === "active" ? "page" : undefined} onClick={() => onView({ kind: "active" })}>进行中</button>
-        <WorkbenchPopover label="项目" active={view.kind === "project"} trigger={<>项目<CaretDown aria-hidden="true" /></>}>
-          {(close) => <>
-            <nav className="project-nav" aria-label="本地项目">
-              {projects.map((project) => (
-                <div className="project-nav-row" key={project.id}>
-                  <button className="project-open" aria-current={view.kind === "project" && view.projectId === project.id ? "page" : undefined} onClick={() => { close(); onView({ kind: "project", projectId: project.id }); }} title={project.name}><Folder style={{ color: project.color }} aria-hidden="true" /><span>{project.name}</span></button>
-                  <button className="project-edit" onClick={() => { close(); onEditProject(project.id); }} aria-label={"编辑项目 " + project.name} title="编辑项目"><PencilSimple /></button>
-                </div>
-              ))}
-            </nav>
-            <button className="popover-action" onClick={() => { close(); onCreateProject(); }}><Plus />新建项目</button>
-          </>}
-        </WorkbenchPopover>
-        <button aria-current={view.kind === "archived" ? "page" : undefined} onClick={() => onView({ kind: "archived" })}><Archive aria-hidden="true" />已归档</button>
-      </nav>
-      <div className="workbench-actions">
-        <WorkbenchPopover label="工作区选项" alignEnd active={view.kind === "settings" || view.kind === "integration"}
-          trigger={<><DotsThree weight="bold" aria-hidden="true" /><span>工作区</span>{(updateAvailable || integrationUpdate) && <i className="update-badge">可更新</i>}</>}>
-          {(close) => <>
-            <button className="popover-action" disabled={openingSticky} onClick={() => { close(); onOpenSticky(); }}><Note />{openingSticky ? "正在打开便签……" : "桌面便签"}</button>
-            <button className="popover-action" aria-current={view.kind === "integration" ? "page" : undefined} onClick={() => { close(); onView({ kind: "integration" }); }}><LinkSimple /><span>连接与权限</span>{integrationUpdate && <i className="update-badge">可更新</i>}</button>
-            <button className="popover-action" aria-current={view.kind === "settings" ? "page" : undefined} onClick={() => { close(); onView({ kind: "settings" }); }}><Gear /><span>设置</span><small>v{currentVersion}</small>{updateAvailable && <i className="update-badge">可更新</i>}</button>
-            <p className="menu-note" title={integrationError}>{integrationCopy.label}</p>
-          </>}
-        </WorkbenchPopover>
-      </div>
-    </header>
-  );
+function plannedDate(task: Task, label: string | undefined) {
+  if (!label || task.status === "done") return taskDateLabel(task);
+  return task.dueDate === UNSCHEDULED_DUE_DATE ? label : label + " · 截止 " + taskDateLabel(task);
 }
 
-function TaskRow({ task, project, showProject, selected, multiSelected, dragging, dropPosition, onSelect, onToggle, onTogglePin, onMultiSelect, onColorMark, reorderHandle, sort }: {
-  sort: TaskSort; task: Task; project: Project; showProject: boolean; selected: boolean; multiSelected: boolean; dragging: boolean; dropPosition: "before" | "after" | null; onSelect: (opener: HTMLElement) => void; onToggle: () => void; onTogglePin: () => void; onMultiSelect: () => void;
+function TaskRow({ task, project, planLabel, showProject, selected, multiSelected, dragging, dropPosition, onSelect, onToggle, onTogglePin, onMultiSelect, onColorMark, reorderHandle, sort }: {
+  sort: TaskSort; task: Task; project: Project; planLabel?: string; showProject: boolean; selected: boolean; multiSelected: boolean; dragging: boolean; dropPosition: "before" | "after" | null; onSelect: (opener: HTMLElement) => void; onToggle: () => void; onTogglePin: () => void; onMultiSelect: () => void;
   onColorMark: (color: TaskColorMark | null) => void; reorderHandle: ReactNode;
 }) {
   const date = taskListDate(task, sort.key);
+  const planned = task.status !== "done" ? planLabel : undefined;
+  const showJustPlan = planned && task.dueDate === UNSCHEDULED_DUE_DATE && (sort.key === "manual" || sort.key === "project");
   const opener = useRef<HTMLButtonElement>(null);
   return (
     <div className={`task-row task-grid ${selected ? "selected" : ""} ${multiSelected ? "multi-selected" : ""} ${task.status === "done" ? "completed" : ""} ${dragging ? "is-reordering" : ""} ${dropPosition ? `drop-${dropPosition}` : ""}`} data-task-id={task.id} data-project-id={task.projectId} data-archived={String(task.archived)}
@@ -168,13 +135,15 @@ function TaskRow({ task, project, showProject, selected, multiSelected, dragging
       >
         <PushPin weight={task.pinned ? "fill" : "regular"} />
       </button>}
-      <span className={`due-label ${(sort.key === "dueDate" || sort.key === "manual" || sort.key === "project") && isOverdue(task.dueDate) && task.status !== "done" ? "overdue" : ""}`}><span>{date.primary}</span>{date.completed && <small>{date.completed}</small>}</span>
+      <span className={`due-label ${(sort.key === "dueDate" || sort.key === "manual" || sort.key === "project") && isOverdue(task.dueDate) && task.status !== "done" ? "overdue" : ""}`}><span>{showJustPlan ? planned : date.primary}</span>
+        {planned && !showJustPlan && <small>{planned}</small>}
+        {date.completed && <small>{date.completed}</small>}</span>
     </div>
   );
 }
 
-function ListView({ projects, tasks, projectView, selectedTaskId, selectedTaskIds, onSelect, onToggle, onTogglePin, onMultiSelect, onSelectAll, onReorder, onColorMark, sort }: {
-  sort: TaskSort; projects: Project[]; tasks: Task[]; projectView: boolean; selectedTaskId: string | null; selectedTaskIds: Set<string>; onSelect: (id: string, opener: HTMLElement) => void; onToggle: (id: string) => void; onTogglePin: (id: string) => void; onMultiSelect: (id: string) => void; onSelectAll: (selected: boolean) => void;
+function ListView({ projects, tasks, planLabels, projectView, selectedTaskId, selectedTaskIds, onSelect, onToggle, onTogglePin, onMultiSelect, onSelectAll, onReorder, onColorMark, sort }: {
+  sort: TaskSort; projects: Project[]; tasks: Task[]; planLabels: Map<string, string>; projectView: boolean; selectedTaskId: string | null; selectedTaskIds: Set<string>; onSelect: (id: string, opener: HTMLElement) => void; onToggle: (id: string) => void; onTogglePin: (id: string) => void; onMultiSelect: (id: string) => void; onSelectAll: (selected: boolean) => void;
   onReorder: (projectId: string, archived: boolean, visibleTaskIds: string[], orderedTaskIds: string[]) => void;
   onColorMark: (taskId: string, color: TaskColorMark | null) => void;
 }) {
@@ -221,7 +190,7 @@ function ListView({ projects, tasks, projectView, selectedTaskId, selectedTaskId
             {project && <h2><i className="project-color-dot" style={{ backgroundColor: project.color }} />{project.name}<span>{projectTasks.length}</span></h2>}
             <div className="task-table">
               {projectTasks.map((task) => (
-                <TaskRow key={task.id} sort={sort} task={task} project={projects.find((item) => item.id === task.projectId)!} showProject={showProject} selected={selectedTaskId === task.id} multiSelected={selectedTaskIds.has(task.id)} dragging={dragPreview?.taskId === task.id} dropPosition={dropIndicator?.taskId === task.id ? dropIndicator.position : null} onSelect={(opener) => onSelect(task.id, opener)} onToggle={() => onToggle(task.id)} onTogglePin={() => onTogglePin(task.id)} onMultiSelect={() => onMultiSelect(task.id)} onColorMark={(color) => onColorMark(task.id, color)} reorderHandle={sort.key === "manual" ? reorderHandle(task) : null} />
+                <TaskRow key={task.id} planLabel={planLabels.get(task.id)} sort={sort} task={task} project={projects.find((item) => item.id === task.projectId)!} showProject={showProject} selected={selectedTaskId === task.id} multiSelected={selectedTaskIds.has(task.id)} dragging={dragPreview?.taskId === task.id} dropPosition={dropIndicator?.taskId === task.id ? dropIndicator.position : null} onSelect={(opener) => onSelect(task.id, opener)} onToggle={() => onToggle(task.id)} onTogglePin={() => onTogglePin(task.id)} onMultiSelect={() => onMultiSelect(task.id)} onColorMark={(color) => onColorMark(task.id, color)} reorderHandle={sort.key === "manual" ? reorderHandle(task) : null} />
               ))}
             </div>
           </section>
@@ -232,8 +201,9 @@ function ListView({ projects, tasks, projectView, selectedTaskId, selectedTaskId
   );
 }
 
-function BoardColumn({ status, projects, tasks, selectedTaskId, isDropTarget, draggingTaskId, onSelect, onToggle, onStatusChange, onPointerDown, onPointerMove, onPointerEnd }: {
+function BoardColumn({ status, projects, planLabels, tasks, selectedTaskId, isDropTarget, draggingTaskId, onSelect, onToggle, onStatusChange, onPointerDown, onPointerMove, onPointerEnd }: {
   status: TaskStatus;
+  planLabels: Map<string, string>;
   projects: Project[];
   tasks: Task[];
   selectedTaskId: string | null;
@@ -259,7 +229,7 @@ function BoardColumn({ status, projects, tasks, selectedTaskId, isDropTarget, dr
           return (
             <div className={`board-card ${selectedTaskId === task.id ? "selected" : ""} ${draggingTaskId === task.id ? "is-dragging" : ""}`} role="button" aria-expanded={selectedTaskId === task.id} tabIndex={0} key={task.id} onPointerDown={(event) => onPointerDown(event, task, project)} onPointerMove={onPointerMove} onPointerUp={(event) => onPointerEnd(event)} onPointerCancel={(event) => onPointerEnd(event, true)} onClick={(event) => onSelect(task.id, event.currentTarget)} onKeyDown={(event) => { if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); onSelect(task.id, event.currentTarget); } }}>
               <span className="board-card-title"><StatusButton task={task} onToggle={() => onToggle(task.id)} /><span className="board-card-text" title={task.title}>{task.title}</span></span>
-              <span className="board-card-meta"><i className="project-color-dot" style={{ backgroundColor: project.color }} />{project.name} · {taskDateLabel(task)}</span>
+              <span className="board-card-meta"><i className="project-color-dot" style={{ backgroundColor: project.color }} />{project.name} · {plannedDate(task, planLabels.get(task.id))}</span>
               <select className="board-status-select" value={task.status} onClick={(event) => event.stopPropagation()} onChange={(event) => onStatusChange(task.id, event.target.value as TaskStatus)} aria-label={`修改 ${task.title} 的状态`}><option value="todo">待开始</option><option value="in_progress">进行中</option><option value="blocked">已阻塞</option><option value="done">已完成</option></select>
             </div>
           );
@@ -269,8 +239,8 @@ function BoardColumn({ status, projects, tasks, selectedTaskId, isDropTarget, dr
   );
 }
 
-function BoardView({ projects, tasks, selectedTaskId, onSelect, onToggle, onStatusChange }: {
-  projects: Project[]; tasks: Task[]; selectedTaskId: string | null; onSelect: (id: string, opener: HTMLElement) => void; onToggle: (id: string) => void; onStatusChange: (id: string, status: TaskStatus) => void;
+function BoardView({ projects, planLabels, tasks, selectedTaskId, onSelect, onToggle, onStatusChange }: {
+  projects: Project[]; planLabels: Map<string, string>; tasks: Task[]; selectedTaskId: string | null; onSelect: (id: string, opener: HTMLElement) => void; onToggle: (id: string) => void; onStatusChange: (id: string, status: TaskStatus) => void;
 }) {
   const [dropTarget, setDropTarget] = useState<TaskStatus | null>(null);
   const [dragPreview, setDragPreview] = useState<{ taskId: string; title: string; meta: string; x: number; y: number; width: number } | null>(null);
@@ -285,7 +255,7 @@ function BoardView({ projects, tasks, selectedTaskId, onSelect, onToggle, onStat
     if (event.button !== 0 || (event.target as Element).closest("button, select")) return;
     const bounds = event.currentTarget.getBoundingClientRect();
     event.currentTarget.setPointerCapture(event.pointerId);
-    dragSession.current = { taskId: task.id, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, width: bounds.width, title: task.title, meta: `${project.name} · ${taskDateLabel(task)}`, active: false };
+    dragSession.current = { taskId: task.id, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, width: bounds.width, title: task.title, meta: `${project.name} · ${plannedDate(task, planLabels.get(task.id))}`, active: false };
   };
   const moveDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
     const session = dragSession.current;
@@ -317,6 +287,7 @@ function BoardView({ projects, tasks, selectedTaskId, onSelect, onToggle, onStat
         <BoardColumn
           key={status}
           status={status}
+          planLabels={planLabels}
           projects={projects}
           tasks={tasks}
           selectedTaskId={selectedTaskId}
@@ -366,13 +337,15 @@ function TaskDescription({ text }: { text: string }) {
   </>;
 }
 
-function TaskDetail({ task, project, tasks, expanded, onToggleWidth, onClose, onEdit, onToggle, onTogglePin, onStatusChange, onPriorityChange, onSubtask, onAcceptanceCriterion, onArchive, onDelete, onAddFile, onRemoveFile }: {
-  task: Task; project: Project; tasks: Task[]; expanded: boolean; onToggleWidth: () => void; onClose: () => void; onEdit: () => void; onToggle: () => void; onTogglePin: () => void; onStatusChange: (status: TaskStatus) => void; onPriorityChange: (priority: Task["priority"]) => void; onSubtask: (id: string) => void; onAcceptanceCriterion: (id: string) => void; onArchive: () => void; onDelete: () => void; onAddFile: (kind: "attachments" | "images", file: Task["attachments"][number]) => void; onRemoveFile: (kind: "attachments" | "images", fileId: string) => void;
+function TaskDetail({ task, project, tasks, planned, today, onSchedule, expanded, completionNoticeTaskId, onToggleWidth, onClose, onEdit, onToggle, onTogglePin, onStatusChange, onPriorityChange, onSubtask, onAcceptanceCriterion, onArchive, onDelete, onAddFile, onRemoveFile }: {
+  planned?: string; today: string; onSchedule: (date: string | null) => void;
+  task: Task; project: Project; tasks: Task[]; expanded: boolean; completionNoticeTaskId: string | null; onToggleWidth: () => void; onClose: () => void; onEdit: () => void; onToggle: () => void; onTogglePin: () => void; onStatusChange: (status: TaskStatus) => void; onPriorityChange: (priority: Task["priority"]) => void; onSubtask: (id: string) => void; onAcceptanceCriterion: (id: string) => void; onArchive: () => void; onDelete: () => void; onAddFile: (kind: "attachments" | "images", file: Task["attachments"][number]) => void; onRemoveFile: (kind: "attachments" | "images", fileId: string) => void;
 }) {
   const completedSubtasks = task.subtasks.filter((item) => item.completed).length;
   const [activityExpanded, setActivityExpanded] = useState(false);
   const scrollbar = useAutoHideScrollbar<HTMLDivElement>();
   const panel = useRef<HTMLElement>(null);
+  const previousNotice = useRef<string | null>(null);
   const titleId = useId();
   const visibleActivity = activityItemsForDetail(task.activity, activityExpanded);
   const completedAt = completionTime(task);
@@ -380,8 +353,18 @@ function TaskDetail({ task, project, tasks, expanded, onToggleWidth, onClose, on
   const widthLabel = expanded ? "收起全宽详情" : "展开全宽详情";
   useEffect(() => setActivityExpanded(false), [task.id]);
   useLayoutEffect(() => {
+    if (scrollbar.ref.current) scrollbar.ref.current.scrollTop = 0;
     if (!document.activeElement?.closest(".modal-backdrop")) panel.current?.focus({ preventScroll: true });
-  }, [task.id]);
+  }, [task.id, scrollbar.ref]);
+  useLayoutEffect(() => {
+    const dismissedFor = previousNotice.current;
+    previousNotice.current = completionNoticeTaskId;
+    // ModalFrame restores the opener on unmount. Keep focus in any remaining editor.
+    if (completionNoticeTaskId || dismissedFor !== task.id || document.querySelector(".modal-backdrop")) return;
+    const firstPending = panel.current?.querySelector<HTMLInputElement>(".acceptance input:not(:checked)");
+    firstPending?.scrollIntoView({ block: "center" });
+    firstPending?.focus({ preventScroll: true });
+  }, [completionNoticeTaskId, task.id]);
   const handlePanelKeys = (event: React.KeyboardEvent<HTMLElement>) => {
     // The detail and task queue share Tab order. Portalled viewers own Escape.
     if (event.key !== "Escape" || event.defaultPrevented || !event.currentTarget.contains(event.target as Node)) return;
@@ -414,6 +397,15 @@ function TaskDetail({ task, project, tasks, expanded, onToggleWidth, onClose, on
             <select aria-label="任务优先级" value={task.priority} onChange={(event) => onPriorityChange(event.target.value as Task["priority"])}>{Object.entries(priorityLabel).map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select>
           </label>
           <span className="detail-date">截止 {calendarDateLabel(task.dueDate) ?? "未安排"}</span>
+          {!task.archived && task.status !== "done" && <label className="detail-plan">
+            计划
+            <select aria-label="计划日期" value={planned ?? ""} onChange={(event) => onSchedule(event.target.value || null)}>
+              <option value="">未安排</option>
+              <option value={today}>今天</option>
+              <option value={dayOffset(today, 1)}>明天</option>
+              {planned && planned !== today && planned !== dayOffset(today, 1) && <option value={planned}>{calendarDateLabel(planned)}</option>}
+            </select>
+          </label>}
           {task.status === "done" && <span className="detail-date">{completedAt ? <time dateTime={completedAt}>完成于 {completionDateTime(completedAt)}</time> : "已完成（时间未记录）"}</span>}
         </div>
         {task.tags.length > 0 && <div className="tags" aria-label="任务标签">{task.tags.map((tag) => <span key={tag}>{tag}</span>)}</div>}
@@ -485,10 +477,10 @@ function IntegrationView({ onStatusChange }: { onStatusChange: (status: AIIntegr
   );
 }
 
-function SettingsView({ workspace, onImport }: { workspace: Workspace; onImport: (backup: WorkspaceBackup) => Promise<void> }) {
+function SettingsView({ workspace, onImport, onIntegration }: { workspace: Workspace; onIntegration: () => void; onImport: (backup: WorkspaceBackup) => Promise<void> }) {
   return <ScrollableSettingsPage label="TodoList 设置">
     <div className="settings-icon"><Gear /></div><h1>设置</h1><p>管理本地数据、桌面便签和软件更新。</p>
-    <section className="settings-section" aria-label="工作环境"><h2>工作环境</h2><div className="settings-card"><div><strong>桌面便签</strong><span>在「工作区」打开便签，查看手动置顶的任务。</span></div></div></section>
+    <section className="settings-section" aria-label="工作环境"><h2>工作环境</h2><div className="settings-card"><div><strong>AI 客户端</strong><span>管理本机的 MCP 和 Skill 配置。</span></div><button type="button" className="secondary-action" onClick={onIntegration}>连接与权限</button></div><div className="settings-card"><div><strong>桌面便签</strong><span>在右上角的更多菜单打开桌面便签，查看手动置顶的任务。</span></div></div></section>
     <section className="settings-section" aria-label="数据与维护"><h2>数据与维护</h2><DataBackupCard workspace={workspace} onImport={onImport} /><SoftwareUpdateCard /></section>
     <section className="settings-section" aria-label="诊断"><h2>诊断</h2><LogDiagnosticsCard /></section>
   </ScrollableSettingsPage>;
@@ -599,7 +591,26 @@ function MainApp() {
   const softwareUpdate = useSoftwareUpdate();
   const currentDate = useCurrentDate();
   const today = localIsoDate(currentDate);
-  const [view, setView] = useState<View>({ kind: "today" });
+  const [navigation, setNavigation] = useState<{ items: View[]; index: number }>({ items: [{ kind: "plan" }], index: 0 });
+  const view = navigation.items[navigation.index];
+  const [collapsed, setCollapsed] = useState(() => window.matchMedia("(max-width: 720px)").matches);
+  const [planNotice, setPlanNotice] = useState<{ taskId: string; date: string | null } | null>(null);
+  useEffect(() => {
+    if (!planNotice || storageState === "saving") return;
+    const timer = window.setTimeout(() => setPlanNotice(null), 3400);
+    return () => window.clearTimeout(timer);
+  }, [planNotice, storageState]);
+  const [showSearch, setShowSearch] = useState(false);
+  const [filterProject, setFilterProject] = useState("");
+  const quickInput = useRef<HTMLInputElement>(null);
+  const inbox = useMemo(() => inboxTasks(workspace), [workspace]);
+  const updates = useMemo(() => view.kind === "updates" ? aiUpdates(workspace) : [], [workspace, view.kind]);
+  const unread = useMemo(() => workspace.aiUpdates?.filter((row) => row.unread).length ?? 0, [workspace.aiUpdates]);
+  const daily = isDailyView(view);
+  const planLabels = useMemo(() => new Map(workspace.dailyPlan?.map(({ taskId, date }) => {
+    const day = date === today ? "今天" : date === dayOffset(today, 1) ? "明天" : calendarDateLabel(date, currentDate);
+    return [taskId, "计划 " + day];
+  })), [workspace.dailyPlan, today, currentDate]);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [selectedTaskIds, setSelectedTaskIds] = useState<Set<string>>(() => new Set());
   const [detailExpanded, setDetailExpanded] = useState(false);
@@ -625,6 +636,7 @@ function MainApp() {
   const [windowError, setWindowError] = useState<string | null>(null);
   const [integrationStatus, setIntegrationStatus] = useState<AIIntegrationStatus[] | null>(null);
   const [integrationError, setIntegrationError] = useState("");
+  const integrationUpdate = hasAIIntegrationUpdate(integrationStatus);
   const openingStickyRef = useRef(false);
   const workspaceScrollbar = useAutoHideScrollbar<HTMLDivElement>();
   const workspaceRegion = workspaceScrollbar.ref;
@@ -662,6 +674,8 @@ function MainApp() {
   useEffect(() => cancelOutsideClose, [cancelOutsideClose]);
 
   const selectTask = (taskId: string, opener?: HTMLElement) => {
+    setPlanNotice(null);
+    if (window.matchMedia("(max-width: 720px)").matches) setCollapsed(true);
     // Another task takes over the pane. Clicking the already selected row dismisses it.
     if (opener && taskId === selectedTaskId && outsideCloseTimer.current !== null) return;
     cancelOutsideClose();
@@ -677,28 +691,28 @@ function MainApp() {
     setSelectedTaskId(null);
   };
 
-  const scopedTasks = useMemo(() => {
-    if (view.kind === "integration" || view.kind === "settings") return [];
-    return filterTaskScope(tasksForView(workspace.tasks, view, today), taskScope, today);
-  }, [taskScope, today, view, workspace.tasks]);
-  const visibleTasks = useMemo(
-    () => searchTasks(scopedTasks, workspace.projects, searchQuery),
-    [scopedTasks, searchQuery, workspace.projects],
-  );
+  const listFilter = useMemo(() => {
+    if (isDailyView(view) || view.kind === "integration" || view.kind === "settings") return null;
+    return { view, scope: taskScope, today, searchQuery };
+  }, [view, taskScope, today, searchQuery]);
+  const visibleTasks = useMemo(() => listFilter ? visibleTasksForList(workspace, listFilter) : [], [workspace, listFilter]);
   const sortedTasks = useMemo(() => sortTasks(visibleTasks, workspace.projects, taskSort), [visibleTasks, workspace.projects, taskSort]);
   const visibleTaskKey = visibleTasks.map((task) => task.id).join("\u0000");
   useEffect(() => {
-    setSelectedTaskIds((current) => reconcileSelectedTaskIds(current, visibleTasks.map((task) => task.id)));
+    const visibleIds = visibleTasks.map((task) => task.id);
+    setSelectedTaskIds((current) => reconcileSelectedTaskIds(current, visibleIds));
+    setPendingDeletion((pending) => {
+      if (pending?.kind !== "batch") return pending;
+      const taskIds = [...reconcileSelectedTaskIds(pending.taskIds, visibleIds)];
+      if (taskIds.length === pending.taskIds.length) return pending;
+      return taskIds.length ? { kind: "batch", taskIds } : null;
+    });
   }, [visibleTaskKey]);
 
   const reorderVisibleTasks = (projectId: string, archived: boolean, visibleTaskIds: string[], orderedTaskIds: string[]) => {
-    if (taskSort.key !== "manual" || view.kind === "integration" || view.kind === "settings") return;
-    const viewAtAction = view;
-    const searchAtAction = searchQuery;
-    const todayAtAction = today;
+    if (taskSort.key !== "manual" || !listFilter) return;
     commit((current) => {
-      const scoped = filterTaskScope(tasksForView(current.tasks, viewAtAction, todayAtAction), taskScope, todayAtAction);
-      const currentVisibleTaskIds = searchTasks(scoped, current.projects, searchAtAction)
+      const currentVisibleTaskIds = visibleTasksForList(current, listFilter)
         .filter((task) => task.projectId === projectId && task.archived === archived)
         .map((task) => task.id);
       const requestedIds = new Set(visibleTaskIds);
@@ -791,21 +805,16 @@ function MainApp() {
     setPendingDeletion(null);
   };
   const createTask = (title: string, projectId: string) => {
-    const now = new Date().toISOString();
-    const task: Task = {
-      id: crypto.randomUUID(), projectId, title, description: "", status: "todo", priority: "medium", dueLabel: "今天", dueDate: today, tags: [], source: "手动创建", archived: false, pinned: false, version: 1, subtasks: [], acceptanceCriteria: [], attachments: [], images: [], dependencies: [],
-      createdAt: now, updatedAt: now,
-      activity: [{ id: crypto.randomUUID(), action: "创建任务", actor: "user", at: now }],
-    };
-    commit((current) => nextWorkspace(current, [...current.tasks, task]));
-    selectTask(task.id); setShowCreate(false);
+    const input = { id: crypto.randomUUID(), projectId, title, date: view.kind === "plan" ? today : null,
+      at: new Date().toISOString(), allowDuplicate: true };
+    if (!commit((current) => captureIdea(current, input))) return;
+    selectTask(input.id);
+    setShowCreate(false);
   };
   const createProject = (name: string, color: string) => {
     const project: Project = { id: crypto.randomUUID(), name, color };
     commit((current) => ({ ...current, version: current.version + 1, projects: [...current.projects, project] }));
-    setView({ kind: "project", projectId: project.id });
-    setTaskScope("all");
-    clearSelectedTask();
+    selectView({ kind: "project", projectId: project.id });
     setShowCreateProject(false);
     if (createTaskAfterProject) setShowCreate(true);
     setCreateTaskAfterProject(false);
@@ -816,8 +825,7 @@ function MainApp() {
   };
   const finishProjectDeletion = (projectId: string) => {
     if (view.kind === "project" && view.projectId === projectId) {
-      setView({ kind: "today" });
-      setTaskScope("all");
+      selectView({ kind: "plan" });
     }
     setEditingProjectId(null);
     setPendingDeletion(null);
@@ -837,7 +845,7 @@ function MainApp() {
     commit((current) => deleteProjectWithTasks(current, projectId));
     finishProjectDeletion(projectId);
   };
-  const saveTask = (taskId: string, edits: TaskEdits) => {
+  const saveTask = (taskId: string, edits: TaskEditorPatch) => {
     const task = workspace.tasks.find((item) => item.id === taskId);
     if (!task) return;
     try {
@@ -847,8 +855,7 @@ function MainApp() {
       setCompletionNoticeTaskId(taskId);
       return;
     }
-    commit((current) => nextWorkspace(current, current.tasks.map((item) => item.id === taskId
-      ? taskWithUserActivity(item, "编辑任务", checklistEditsOnLatest(item, edits)) : item)));
+    commit((current) => editTask(current, taskId, edits));
     setEditingTaskId(null);
   };
   const importWorkspace = async (backup: WorkspaceBackup) => {
@@ -872,12 +879,12 @@ function MainApp() {
   const selectAllVisible = (selected: boolean) => setSelectedTaskIds(selected ? new Set(visibleTasks.map((task) => task.id)) : new Set());
   const batchArchive = () => {
     const ids = [...selectedTaskIds];
-    commit((current) => archiveTasksById(current, ids));
+    if (listFilter) commit((current) => applyTaskBatch(current, ids, listFilter, "archive"));
     setSelectedTaskIds(new Set());
     if (selectedTaskId && ids.includes(selectedTaskId)) clearSelectedTask();
   };
   const batchDelete = (taskIds: string[]) => {
-    commit((current) => deleteArchivedTasksById(current, taskIds));
+    if (listFilter) commit((current) => applyTaskBatch(current, taskIds, listFilter, "delete"));
     setSelectedTaskIds(new Set());
     if (selectedTaskId && taskIds.includes(selectedTaskId)) clearSelectedTask();
     setPendingDeletion(null);
@@ -890,7 +897,10 @@ function MainApp() {
   };
 
   const viewProject = view.kind === "project" ? workspace.projects.find((project) => project.id === view.projectId) : undefined;
-  const currentTitle = view.kind === "today" ? "今日" : view.kind === "all" ? "全部" : view.kind === "active" ? "进行中" : view.kind === "archived" ? "已归档" : viewProject?.name ?? "项目";
+  const currentTitle = view.kind === "project" ? viewProject?.name ?? "项目" : {
+    plan: "今日计划", inbox: "收集箱", updates: "AI 更新", all: "全部任务", today: "截止今日",
+    active: "进行中", archived: "已归档", integration: "连接与权限", settings: "设置",
+  }[view.kind];
   const showWorkspace = view.kind !== "integration" && view.kind !== "settings";
   const defaultTaskProjectId = resolveDefaultProjectId(workspace.projects, view.kind === "project" ? view.projectId : undefined);
   const beginTaskCreation = () => {
@@ -901,26 +911,73 @@ function MainApp() {
     setCreateTaskAfterProject(true);
     setShowCreateProject(true);
   };
-  const selectView = (next: View) => {
-    // The top navigation keeps focus during a view change. Closing detail explicitly
-    // still returns to the task that opened it.
+  const projectFilter = workspace.projects.some((p) => p.id === filterProject) ? filterProject : "";
+  function selectView(next: View, index?: number) {
     detailReturnFocus.current = null;
     clearSelectedTask();
-    setView(next);
+    if (window.matchMedia("(max-width: 720px)").matches) setCollapsed(true);
+    setPlanNotice(null);
+    setNavigation((previous) => {
+      if (index !== undefined) return { ...previous, index };
+      const current = previous.items[previous.index];
+      if (current.kind === next.kind && (current.kind !== "project" || (next.kind === "project" && next.projectId === current.projectId))) return previous;
+      const items = [...previous.items.slice(0, previous.index + 1), next].slice(-50);
+      return { items, index: items.length - 1 };
+    });
+    setSearchQuery("");
+    setShowSearch(false);
+    setFilterProject("");
     setTaskScope("all");
     setSelectedTaskIds(new Set());
-  };
+    setPendingDeletion(null);
+    workspaceRegion.current?.scrollTo(0, 0);
+  }
 
+  const travel = (delta: number) => {
+    for (let index = navigation.index + delta; index >= 0 && index < navigation.items.length; index += delta) {
+      const next = navigation.items[index];
+      if (next.kind !== "project" || workspace.projects.some((p) => p.id === next.projectId)) {
+        return () => selectView(next, index);
+      }
+    }
+  };
+  const schedule = (taskId: string, date: string | null) => {
+    const previous = workspace.dailyPlan?.find((item) => item.taskId === taskId)?.date ?? null;
+    commit((latest) => scheduleTask(latest, taskId, date, previous));
+    setPlanNotice({ taskId, date });
+  };
+  const beginProject = () => { setCreateTaskAfterProject(false); setShowCreateProject(true); };
+  const focusCapture = () => {
+    if (window.matchMedia("(max-width: 720px)").matches) setCollapsed(true);
+    if (!showWorkspace || view.kind === "archived" || (!daily && display === "board")) selectView({ kind: "inbox" });
+    else clearSelectedTask();
+    window.requestAnimationFrame(() => quickInput.current?.focus());
+  };
+  const focusSearch = (global: boolean) => {
+    if (global || !showWorkspace) selectView({ kind: "all" });
+    else clearSelectedTask();
+    setShowSearch(true);
+    window.requestAnimationFrame(() => searchInput.current?.focus());
+  };
   useEffect(() => {
-    const focusSearch = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.key !== "/" || event.ctrlKey || event.altKey || event.metaKey || !showWorkspace || detailExpanded) return;
-      if (event.target instanceof Element && event.target.closest("input, textarea, select, [contenteditable], .modal-backdrop, .image-viewer, .popover-panel")) return;
-      event.preventDefault();
-      searchInput.current?.focus();
-    };
-    window.addEventListener("keydown", focusSearch);
-    return () => window.removeEventListener("keydown", focusSearch);
-  }, [showWorkspace, detailExpanded]);
+    function shortcut(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.altKey || event.isComposing || event.repeat) return;
+      if (document.querySelector(".modal-backdrop, .image-viewer")) return;
+      if (event.ctrlKey || event.metaKey) {
+        const key = event.key.toLowerCase();
+        if (key !== "k" && key !== "f") return;
+        event.preventDefault();
+        if (key === "k") focusCapture();
+        else focusSearch(true);
+      } else if (event.key === "/" && showWorkspace && !detailExpanded) {
+        if (event.target instanceof Element && event.target.closest("input, textarea, select, [contenteditable], .popover-panel")) return;
+        event.preventDefault();
+        focusSearch(false);
+      }
+    }
+    window.addEventListener("keydown", shortcut);
+    return () => window.removeEventListener("keydown", shortcut);
+  });
 
   const recordOutsidePress = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (!event.isPrimary) return;
@@ -956,24 +1013,75 @@ function MainApp() {
     {ready && <LogDiagnosticsCard />}
   </div>;
 
+  const noticeTask = planNotice && workspace.tasks.find((task) => task.id === planNotice.taskId);
+  const appliedPlan = planNotice && noticeTask && !noticeTask.archived && noticeTask.status !== "done"
+    && (workspace.dailyPlan?.find((entry) => entry.taskId === noticeTask.id)?.date ?? null) === planNotice.date;
   const listHidden = detailVisible && detailExpanded;
   const sortByTime = taskSort.key !== "manual" && taskSort.key !== "project";
   return (
-    <div className="app-shell" onClickCapture={handleOutsideDetailClick}
+    <div className={"app-shell daily-shell" + (collapsed ? " rail-closed" : "") + (detailVisible ? " detail-open" : "")} onClickCapture={handleOutsideDetailClick}
       onPointerDownCapture={recordOutsidePress} onPointerMoveCapture={trackOutsidePress} onPointerUpCapture={trackOutsidePress}
       onPointerCancelCapture={(event) => { if (outsidePress.current?.pointerId === event.pointerId) outsidePress.current = null; }}>
-      <WorkbenchNav projects={workspace.projects} view={view} currentVersion={softwareUpdate.currentVersion} updateAvailable={softwareUpdate.phase === "available"} integrationStatus={integrationStatus} integrationError={integrationError} openingSticky={openingSticky} onOpenSticky={() => void showSticky(true)} onView={selectView} onCreateProject={() => { setCreateTaskAfterProject(false); setShowCreateProject(true); }} onEditProject={setEditingProjectId} />
+      <DailySidebar workspace={workspace} view={view} today={today} selectedId={selectedTaskId}
+        inboxCount={inbox.length} unread={unread} hasUpdate={softwareUpdate.phase === "available" || integrationUpdate}
+        onView={selectView} onSelect={selectTask} onCreateProject={beginProject} onEditProject={setEditingProjectId}
+        onCollapse={() => setCollapsed(true)} onBack={travel(-1)} onForward={travel(1)} onSearch={() => focusSearch(true)} onCapture={focusCapture} />
       <div className={`workbench-layout ${detailVisible ? "has-detail" : ""} ${listHidden ? "detail-expanded" : ""}`}>
         <main className="workspace-panel" inert={listHidden}>
           {!ready && <div className="loading-bar" />}
-          {showWorkspace ? <>
-            <header className="workspace-header">
-              <div>
-                <h1>{viewProject && <i className="project-color-dot" aria-hidden="true" style={{ backgroundColor: viewProject.color }} />}{currentTitle}</h1>
-                <p>{view.kind === "today" ? <time dateTime={today}>{todayHeading(currentDate)}</time> : <>{visibleTasks.length} 项任务 · {visibleTasks.filter((task) => task.status === "done").length} 项已完成</>}</p>
-              </div>
-              {view.kind !== "archived" && <button type="button" className="primary-action new-task-button" onClick={beginTaskCreation}><Plus weight="bold" />新建任务</button>}
-            </header>
+          <header className="day-bar">
+            <button type="button" className="rail-reveal" aria-label="展开侧栏" title="展开侧栏" onClick={() => { clearSelectedTask(); setCollapsed(false); }}><Sidebar /></button>
+            <WorkbenchPopover label="切换视图" trigger={<><span>{currentTitle}</span><CaretDown /></>}>
+              {(close) => ([
+                ["plan", "今日计划"], ["inbox", "收集箱"], ["updates", "AI 更新"], ["all", "全部任务"],
+                ["today", "截止今日"], ["active", "进行中"], ["archived", "已归档"],
+              ] as const).map(([kind, label]) => <button type="button" className="popover-action" key={kind}
+                aria-current={view.kind === kind ? "page" : undefined} onClick={() => { close(); selectView({ kind }); }}>{label}</button>)}
+            </WorkbenchPopover>
+            <div className="day-bar-actions">
+              {daily && projectFilter && <button type="button" className="active-project" onClick={() => setFilterProject("")}
+                aria-label="清除项目筛选"><span>{workspace.projects.find((p) => p.id === projectFilter)?.name}</span><X /></button>}
+              {daily && <WorkbenchPopover label="筛选与搜索" alignEnd active={Boolean(projectFilter || showSearch)} trigger={<SlidersHorizontal />}>
+                {(close) => <>
+                  <button className="popover-action" onClick={() => { close(); focusSearch(false); }}><MagnifyingGlass />搜索当前视图<small>/</small></button>
+                  <div className="project-filter-list">
+                    <button className="popover-action" aria-pressed={!projectFilter} onClick={() => { close(); setFilterProject(""); }}>全部项目</button>
+                    {workspace.projects.map((project) => <button key={project.id} className="popover-action" title={project.name}
+                      aria-pressed={project.id === projectFilter} onClick={() => { close(); setFilterProject(project.id); }}>
+                      <Folder style={{ color: project.color }} /><span>{project.name}</span>
+                    </button>)}
+                  </div>
+                </>}
+              </WorkbenchPopover>}
+              {showWorkspace && !daily && view.kind !== "archived" && <button className="bar-new" onClick={beginTaskCreation}><Plus />新建任务</button>}
+              <WorkbenchPopover label="工作区选项" alignEnd trigger={<DotsThree weight="bold" />}>
+                {(close) => <>
+                  {daily && <button className="popover-action" onClick={() => { close(); beginTaskCreation(); }}><Plus />新建任务</button>}
+                  {viewProject && <button className="popover-action" onClick={() => { close(); setEditingProjectId(viewProject.id); }}><PencilSimple />编辑项目</button>}
+                  <button className="popover-action" onClick={() => { close(); selectView({ kind: "archived" }); }}><Archive />已归档</button>
+                  <button className="popover-action" disabled={openingSticky} onClick={() => { close(); void showSticky(true); }}><Note />{openingSticky ? "正在打开便签…" : "桌面便签"}</button>
+                  <button className="popover-action" onClick={() => { close(); selectView({ kind: "integration" }); }}><LinkSimple />连接与权限{integrationUpdate && <small>可更新</small>}</button>
+                  <button className="popover-action" onClick={() => { close(); selectView({ kind: "settings" }); }}><Gear />设置<small>v{softwareUpdate.currentVersion}</small></button>
+                  <p className="menu-note" title={integrationError}>{sidebarAIIntegrationPresentation(integrationStatus, integrationError).label}</p>
+                </>}
+              </WorkbenchPopover>
+            </div>
+          </header>
+          {daily ? <>
+            {showSearch && <div className="day-search">
+              <MagnifyingGlass />
+              <input ref={searchInput} type="search" value={searchQuery} placeholder={"搜索" + currentTitle} aria-label="搜索当前视图"
+                onChange={(event) => setSearchQuery(event.target.value)}
+                onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); setShowSearch(false); setSearchQuery(""); } }} />
+              <button type="button" aria-label="关闭搜索" onClick={() => { setShowSearch(false); setSearchQuery(""); }}><X /></button>
+            </div>}
+            <div className="day-scroll auto-hide-scrollbar" role="region" aria-label={currentTitle} tabIndex={0} {...workspaceScrollbar}>
+              <DailyPanel key={view.kind} view={view} date={currentDate} workspace={workspace} inbox={inbox} updates={updates}
+                projectId={projectFilter} query={searchQuery} selectedId={selectedTaskId} commit={commit} onSelect={selectTask}
+                onToggle={toggleTask} onSchedule={schedule} onCapture={focusCapture} onCreateProject={beginProject}
+                onInbox={() => selectView({ kind: "inbox" })} onIntegration={() => selectView({ kind: "integration" })} />
+            </div>
+          </> : showWorkspace ? <>
             <div className="workspace-tools">
               <div className="search-box">
                 <MagnifyingGlass aria-hidden="true" />
@@ -1011,21 +1119,33 @@ function MainApp() {
               </div>
             </div>
             {display === "list" && selectedTaskIds.size > 0 && <div className="batch-action-bar"><strong>已选 {selectedTaskIds.size} 项</strong><button type="button" onClick={() => setSelectedTaskIds(new Set())}>取消选择</button>{view.kind === "archived" ? <button type="button" className="danger-action" onClick={() => setPendingDeletion({ kind: "batch", taskIds: [...selectedTaskIds] })}><Trash />永久删除</button> : <button type="button" className="secondary-action" onClick={batchArchive}><Archive />批量归档</button>}</div>}
-            <div className={`workspace-content auto-hide-scrollbar ${display === "board" ? "board-workspace" : "list-workspace"}`} role="region" aria-label={currentTitle + (display === "board" ? "任务看板" : "任务列表")} tabIndex={0} {...workspaceScrollbar}>
-              {visibleTasks.length ? (display === "list" ? <ListView key={taskSort.key} sort={taskSort} projects={workspace.projects} tasks={sortedTasks} projectView={view.kind === "project"} selectedTaskId={selectedTaskId} selectedTaskIds={selectedTaskIds} onSelect={selectTask} onToggle={toggleTask} onTogglePin={togglePin} onMultiSelect={toggleMultiSelection} onSelectAll={selectAllVisible} onReorder={reorderVisibleTasks} onColorMark={(taskId, color) => commit((current) => setTaskColorMark(current, taskId, color))} /> : <BoardView projects={workspace.projects} tasks={visibleTasks} selectedTaskId={selectedTaskId} onSelect={selectTask} onToggle={toggleTask} onStatusChange={changeTaskStatus} />) : <div className="empty-workspace"><MagnifyingGlass /><strong>{searchQuery.trim() ? "没有匹配的任务" : view.kind === "archived" ? "还没有归档任务" : workspace.projects.length ? "这里还没有任务" : "从第一个项目开始"}</strong><span>{searchQuery.trim() ? "试试搜索其他关键词" : view.kind === "archived" ? "归档的任务会保留在这里" : taskScope !== "all" ? "切换筛选可查看其他任务" : workspace.projects.length ? "新建任务后会出现在相应视图" : "新建任务时会先引导创建项目"}</span>{!workspace.projects.length && !searchQuery.trim() && <StorageDiagnostics workspace={workspace} ready={ready} storageMessage={storageMessage} readTrace={readTrace} />}</div>}
+            <div className={`workspace-content auto-hide-scrollbar ${display === "board" ? "board-workspace" : "list-workspace"}`} role="region" aria-label={currentTitle + (display === "board" ? "看板" : "列表")} tabIndex={0} {...workspaceScrollbar}>
+              {visibleTasks.length ? (display === "list" ? <ListView planLabels={planLabels} key={taskSort.key} sort={taskSort} projects={workspace.projects} tasks={sortedTasks} projectView={view.kind === "project"} selectedTaskId={selectedTaskId} selectedTaskIds={selectedTaskIds} onSelect={selectTask} onToggle={toggleTask} onTogglePin={togglePin} onMultiSelect={toggleMultiSelection} onSelectAll={selectAllVisible} onReorder={reorderVisibleTasks} onColorMark={(taskId, color) => commit((current) => setTaskColorMark(current, taskId, color))} /> : <BoardView planLabels={planLabels} projects={workspace.projects} tasks={visibleTasks} selectedTaskId={selectedTaskId} onSelect={selectTask} onToggle={toggleTask} onStatusChange={changeTaskStatus} />) : <div className="empty-workspace"><MagnifyingGlass /><strong>{searchQuery.trim() ? "没有匹配的任务" : view.kind === "archived" ? "还没有归档任务" : workspace.projects.length ? "这里还没有任务" : "从第一个项目开始"}</strong><span>{searchQuery.trim() ? "试试搜索其他关键词" : view.kind === "archived" ? "归档的任务会保留在这里" : taskScope !== "all" ? "切换筛选可查看其他任务" : workspace.projects.length ? "新建任务后会出现在相应视图" : "新建任务时会先引导创建项目"}</span>{!workspace.projects.length && !searchQuery.trim() && <StorageDiagnostics workspace={workspace} ready={ready} storageMessage={storageMessage} readTrace={readTrace} />}</div>}
             </div>
-          </> : view.kind === "integration" ? <IntegrationView onStatusChange={acceptIntegrationStatus} /> : <SettingsView workspace={workspace} onImport={importWorkspace} />}
-          <footer className="workspace-footer">
-            {showWorkspace && <span>共 {visibleTasks.length} 项</span>}
-            <span className={`local-state ${storageState}`} title={storageMessage} role="status"><CheckCircle weight="bold" aria-hidden="true" />{storageMessage}</span>
-          </footer>
+          </> : view.kind === "integration" ? <IntegrationView onStatusChange={acceptIntegrationStatus} /> : <SettingsView workspace={workspace} onImport={importWorkspace} onIntegration={() => selectView({ kind: "integration" })} />}
+          {planNotice && storageState !== "error" && storageState !== "saving" && <div className="plan-notice" role="status">
+            {appliedPlan ? <>
+              {planNotice.date === null ? "已移出计划" : planNotice.date === today ? "已加入今日计划" : "已安排到" + (planNotice.date === dayOffset(today, 1) ? "明天" : calendarDateLabel(planNotice.date))}
+              <button onClick={() => { selectTask(planNotice.taskId); setPlanNotice(null); }}>查看任务</button>
+            </> : "任务已在其他窗口变更，未修改计划"}
+            <button aria-label="关闭计划提示" onClick={() => setPlanNotice(null)}><X /></button>
+          </div>}
+          <div className="capture-slot" hidden={!showWorkspace || view.kind === "archived" || (!daily && display === "board")}>
+            <QuickCapture workspace={workspace} activeProject={viewProject?.id} today={today} inputRef={quickInput}
+              storageState={storageState} commit={commit} onCreateProject={beginProject} onOpen={selectTask} />
+          </div>
+          {(storageState === "error" || storageState === "merged") && <footer className="workspace-footer">
+            <span className={`local-state ${storageState}`} role="status">{storageMessage}</span>
+          </footer>}
         </main>
-        {selectedTask && selectedProject && <TaskDetail task={selectedTask} project={selectedProject} tasks={workspace.tasks} expanded={detailExpanded} onToggleWidth={() => setDetailExpanded((current) => !current)} onClose={clearSelectedTask} onEdit={() => setEditingTaskId(selectedTask.id)} onToggle={() => toggleTask(selectedTask.id)} onTogglePin={() => togglePin(selectedTask.id)} onStatusChange={(status) => changeTaskStatus(selectedTask.id, status)} onPriorityChange={(priority) => updateTask(selectedTask.id, "优先级更新为" + priorityLabel[priority], { priority })} onSubtask={(id) => toggleSubtask(selectedTask.id, id)} onAcceptanceCriterion={(id) => toggleAcceptanceCriterion(selectedTask.id, id)} onArchive={() => toggleArchive(selectedTask.id)} onDelete={() => setPendingDeletion({ kind: "task", taskId: selectedTask.id })} onAddFile={(kind, file) => addTaskFile(selectedTask.id, kind, file)} onRemoveFile={(kind, fileId) => removeTaskFile(selectedTask.id, kind, fileId)} />}
+        {selectedTask && selectedProject && <TaskDetail task={selectedTask} project={selectedProject} tasks={workspace.tasks}
+          planned={workspace.dailyPlan?.find((entry) => entry.taskId === selectedTask.id)?.date} today={today}
+          onSchedule={(date) => schedule(selectedTask.id, date)} expanded={detailExpanded} completionNoticeTaskId={completionNoticeTaskId} onToggleWidth={() => setDetailExpanded((current) => !current)} onClose={clearSelectedTask} onEdit={() => setEditingTaskId(selectedTask.id)} onToggle={() => toggleTask(selectedTask.id)} onTogglePin={() => togglePin(selectedTask.id)} onStatusChange={(status) => changeTaskStatus(selectedTask.id, status)} onPriorityChange={(priority) => updateTask(selectedTask.id, "优先级更新为" + priorityLabel[priority], { priority })} onSubtask={(id) => toggleSubtask(selectedTask.id, id)} onAcceptanceCriterion={(id) => toggleAcceptanceCriterion(selectedTask.id, id)} onArchive={() => toggleArchive(selectedTask.id)} onDelete={() => setPendingDeletion({ kind: "task", taskId: selectedTask.id })} onAddFile={(kind, file) => addTaskFile(selectedTask.id, kind, file)} onRemoveFile={(kind, fileId) => removeTaskFile(selectedTask.id, kind, fileId)} />}
       </div>
       {showCreate && defaultTaskProjectId && <CreateTaskDialog projects={workspace.projects} defaultProjectId={defaultTaskProjectId} onClose={() => setShowCreate(false)} onCreate={createTask} />}
       {showCreateProject && <ProjectEditorDialog projects={workspace.projects} onClose={() => { setShowCreateProject(false); setCreateTaskAfterProject(false); }} onSave={createProject} />}
       {editingProject && <ProjectEditorDialog projects={workspace.projects} project={editingProject} activeTaskCount={workspace.tasks.filter((task) => task.projectId === editingProject.id && !task.archived).length} archivedTaskCount={workspace.tasks.filter((task) => task.projectId === editingProject.id && task.archived).length} onClose={() => setEditingProjectId(null)} onSave={(name, color) => saveProject(editingProject.id, name, color)} onRequestDelete={() => { setEditingProjectId(null); setPendingDeletion({ kind: "project", projectId: editingProject.id }); }} />}
-      {editingTask && <TaskEditorDialog task={editingTask} projects={workspace.projects} onClose={() => setEditingTaskId(null)} onSave={(edits) => saveTask(editingTask.id, edits)} />}
+      {editingTask && <TaskEditorDialog key={editingTask.id} task={editingTask} projects={workspace.projects} onClose={() => setEditingTaskId(null)} onSave={(edits) => saveTask(editingTask.id, edits)} />}
       {pendingDeletion?.kind === "task" && <ConfirmDialog title="永久删除任务？" description="这会从本机任务库中永久删除该任务，无法从“已归档”恢复。" confirmLabel="永久删除" onClose={() => setPendingDeletion(null)} onConfirm={() => deleteTask(pendingDeletion.taskId)} />}
       {deletingProject && <ProjectDeletionDialog project={deletingProject} projects={workspace.projects} activeTaskCount={workspace.tasks.filter((task) => task.projectId === deletingProject.id && !task.archived).length} archivedTaskCount={workspace.tasks.filter((task) => task.projectId === deletingProject.id && task.archived).length} onClose={() => setPendingDeletion(null)} onMove={(targetId) => moveTasksAndDeleteProject(deletingProject.id, targetId)} onMoveToNew={(name, color) => moveTasksToNewProjectAndDelete(deletingProject.id, name, color)} onDelete={() => deleteProject(deletingProject.id)} />}
       {pendingDeletion?.kind === "batch" && <ConfirmDialog title={`永久删除 ${pendingDeletion.taskIds.length} 个已归档任务？`} description="只会删除当前已选且仍处于“已归档”的任务；此操作不可恢复，相关托管附件与图片也会清理。" confirmLabel={`永久删除 ${pendingDeletion.taskIds.length} 项`} onClose={() => setPendingDeletion(null)} onConfirm={() => batchDelete(pendingDeletion.taskIds)} />}

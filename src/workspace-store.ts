@@ -3,10 +3,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { seedWorkspace } from "./seed";
 import { boundedActivity, completionTime, taskAuditTimes } from "./task-activity";
 import { validateWorkspaceCompletion } from "./task-validation";
+import { reconcileDailyState } from "./daily-planning";
 import { getStickyTaskOrder } from "./workspace-actions";
 import type { Task, Workspace } from "./types";
 
-const STORAGE_KEY = "todolist-workspace-v1";
+const demo = !isDesktopHost() && new URLSearchParams(window.location.search).get("demo") === "1";
+const STORAGE_KEY = demo ? "todolist-demo-workspace-v1" : "todolist-workspace-v1";
 const CHANGE_EVENT = "todolist-workspace-changed";
 const VERSION_POLL_MS = 2000;
 const READ_TIMEOUT_MS = 10000;
@@ -76,15 +78,12 @@ function readBrowserWorkspace(): Workspace {
     if (!isTauriRuntime()) throw error;
     return structuredClone(emptyWorkspace);
   }
-  if (!saved) return withStickyTaskOrder(structuredClone(browserInitialWorkspace()));
+  if (!saved) return withWorkspaceOrder(structuredClone(demo ? seedWorkspace : emptyWorkspace));
   try { return normalizeWorkspace(JSON.parse(saved) as Workspace); } catch { return structuredClone(emptyWorkspace); }
 }
 
-function browserInitialWorkspace() {
-  return new URLSearchParams(window.location.search).get("demo") === "1" ? seedWorkspace : emptyWorkspace;
-}
-
-function withStickyTaskOrder(workspace: Workspace): Workspace {
+function withWorkspaceOrder(current: Workspace): Workspace {
+  const workspace = reconcileDailyState(current);
   const stickyTaskOrder = getStickyTaskOrder(workspace);
   return stickyTaskOrder.length || workspace.stickyTaskOrder?.length
     ? { ...workspace, stickyTaskOrder }
@@ -92,7 +91,7 @@ function withStickyTaskOrder(workspace: Workspace): Workspace {
 }
 
 function normalizeWorkspace(workspace: Workspace): Workspace {
-  return withStickyTaskOrder({
+  return withWorkspaceOrder({
     ...workspace,
     tasks: workspace.tasks.map((task) => ({
       ...task,
@@ -298,7 +297,7 @@ export function useWorkspace(pollForExternalChanges = false) {
     if (!loadedRef.current) return false;
     const updater = (current: Workspace) => {
       const next = apply(current);
-      return next === current ? current : withStickyTaskOrder(next);
+      return next === current ? current : withWorkspaceOrder(next);
     };
     const desktop = isDesktopHost();
     let previous = workspaceRef.current;

@@ -2,10 +2,10 @@ import { CalendarBlank, CaretLeft, CaretRight, Plus, Trash, X } from "@phosphor-
 import { FormEvent, type ComponentProps, type KeyboardEvent, type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Priority, Project, Task, TaskStatus } from "./types";
-import { calendarMonthCells, isValidIsoDate, localIsoDate, normalizeOptionalDueDate, parseIsoDate, shiftIsoDate, shiftIsoMonth, UNSCHEDULED_DUE_DATE } from "./date-utils.ts";
+import { calendarMonthCells, isValidIsoDate, localIsoDate, parseIsoDate, shiftIsoDate, shiftIsoMonth, UNSCHEDULED_DUE_DATE } from "./date-utils.ts";
 import { isPresetProjectColor, normalizeProjectColor, PROJECT_COLORS, PROJECT_COLOR_PRESETS } from "./project-colors.ts";
 import { useAutoHideScrollbar } from "./use-auto-hide-scrollbar";
-import { checklistEditorEdit, type TaskChecklistEdits } from "./task-checklists";
+import { checklistEditorEdit, taskFieldEdits, type TaskEditorPatch } from "./task-checklists";
 
 function dialogTabStops(root: HTMLElement) {
   return [...root.querySelectorAll<HTMLElement>(
@@ -54,22 +54,6 @@ export function ModalFrame({ label, descriptionId, alert, onClose, children }: {
       }
     }}
   >{children}</div>;
-}
-
-export type TaskEdits = {
-  title: string;
-  description: string;
-  projectId: string;
-  status: TaskStatus;
-  priority: Priority;
-  dueDate: string;
-  dueLabel: string;
-  tags: string[];
-  dependencies: string[];
-} & TaskChecklistEdits;
-
-function splitTags(value: string) {
-  return [...new Set(value.split(/[,，\n]/).map((item) => item.trim()).filter(Boolean))];
 }
 
 function AutoHideTextarea({ className = "", ...props }: ComponentProps<"textarea">) {
@@ -351,12 +335,9 @@ function TaskEntryEditor({ sectionId, label, addLabel, emptyLabel, placeholder, 
 }
 
 export function TaskEditorDialog({ task, projects, onClose, onSave }: {
-  task: Task; projects: Project[]; onClose: () => void; onSave: (edits: TaskEdits) => void;
+  task: Task; projects: Project[]; onClose: () => void; onSave: (edits: TaskEditorPatch) => void;
 }) {
-  const [initialChecklists] = useState(() => ({
-    subtasks: task.subtasks.map((item) => ({ ...item })),
-    acceptanceCriteria: task.acceptanceCriteria.map((item) => ({ ...item })),
-  }));
+  const [initialTask] = useState(task);
   const [title, setTitle] = useState(task.title);
   const [description, setDescription] = useState(task.description);
   const [projectId, setProjectId] = useState(task.projectId);
@@ -380,8 +361,7 @@ export function TaskEditorDialog({ task, projects, onClose, onSave }: {
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    const trimmedTitle = title.trim();
-    if (!trimmedTitle) return;
+    if (!title.trim()) return;
     if (dueDate.trim() && !isValidIsoDate(dueDate)) {
       setDueDateInvalid(true);
       window.requestAnimationFrame(() => document.getElementById("task-due-date")?.focus());
@@ -405,21 +385,15 @@ export function TaskEditorDialog({ task, projects, onClose, onSave }: {
     const normalizedSubtasks = subtasks.filter((item) => item.existing || item.value.trim());
     const normalizedAcceptance = acceptanceCriteria.filter((item) => item.existing || item.value.trim());
     const normalizedDependencies = dependencies.filter((item) => item.existing || item.value.trim());
-    const subtaskEdits = checklistEditorEdit(initialChecklists.subtasks, normalizedSubtasks.map((item) => ({ id: item.id, title: item.value })));
-    const acceptanceEdits = checklistEditorEdit(initialChecklists.acceptanceCriteria, normalizedAcceptance.map((item) => ({ id: item.id, title: item.value })));
-    const resolvedDueDate = normalizeOptionalDueDate(dueDate);
+    const subtaskEdits = checklistEditorEdit(initialTask.subtasks, normalizedSubtasks.map((item) => ({ id: item.id, title: item.value })));
+    const acceptanceEdits = checklistEditorEdit(initialTask.acceptanceCriteria, normalizedAcceptance.map((item) => ({ id: item.id, title: item.value })));
     onSave({
-      title: trimmedTitle,
-      description: description.trim(),
-      projectId,
-      status,
-      priority,
-      dueDate: resolvedDueDate,
-      dueLabel: resolvedDueDate === UNSCHEDULED_DUE_DATE ? "未安排" : resolvedDueDate,
-      tags: splitTags(tags),
+      ...taskFieldEdits(initialTask, {
+        title, description, projectId, status, priority, dueDate, tags,
+        dependencies: normalizedDependencies.map((item) => item.value),
+      }),
       ...(subtaskEdits ? { subtasks: subtaskEdits } : {}),
       ...(acceptanceEdits ? { acceptanceCriteria: acceptanceEdits } : {}),
-      dependencies: normalizedDependencies.map((item) => item.value.trim()),
     });
   };
 

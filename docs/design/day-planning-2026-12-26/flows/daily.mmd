@@ -1,0 +1,17 @@
+flowchart LR
+  Quick["随手记，选定项目"] --> Type{"有截止日或计划日？"}
+  AI["AI 通过 MCP 创建或更新"] --> Type
+  Type -->|均无且未完成| Inbox["收集箱"]
+  Type -->|有截止日| Due["保留真实截止日"]
+  Type -->|计划在今天| Plan["今日计划"]
+  Inbox -->|加入今天| Plan
+  Due -->|到期提醒| Review["今天需要关注"]
+  Plan -->|跨天未完成| Last["往日未完成"]
+  Last -->|继续| Plan
+  Last -->|推迟| Next["明天计划"]
+  Plan --> Verify{"所有验收标准已确认？"}
+  Verify -->|是，主动完成| Done["已完成（折叠）"]
+  Verify -->|否| Check["定位首个待确认项"]
+  AI --> Event["AI 更新动态"]
+  Event -->|标为已读| Read["只更新阅读状态"]
+  Event -->|点开任务| Detail["原任务详情"]

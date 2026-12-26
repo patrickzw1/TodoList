@@ -410,7 +410,14 @@ impl TodoMcpServer {
             if task.version!=input.expected_version{return Err("version_conflict: re-read task version".into());}
             if input.file_ids.iter().any(|id|!task.attachments.iter().chain(&task.images).any(|f|&f.id==id)){return Err("file_id is not associated with this task".into());}
             task.attachments.retain(|f|!input.file_ids.contains(&f.id));task.images.retain(|f|!input.file_ids.contains(&f.id));task.version=task.version.checked_add(1).filter(|v|*v<=MAX_SAFE_INTEGER).ok_or("task version limit reached")?;
-            task.push_activity(ActivityItem{id:Uuid::new_v4().to_string(),action:format!("{} 移除托管文件关联",self.client.label()),actor:self.client.actor().into(),at:chrono::Utc::now().to_rfc3339()});
+            let activity_id = Uuid::new_v4().to_string();
+            w.ai_updates.push(task_core::AiUpdate::for_event(&task.id, &activity_id, vec![]));
+            task.push_activity(ActivityItem {
+                id: activity_id,
+                action: format!("{} 移除托管文件关联", self.client.label()),
+                actor: self.client.actor().into(),
+                at: chrono::Utc::now().to_rfc3339(),
+            });
             let result=json!({"task":{"id":task.id,"version":task.version},"removedFileIds":input.file_ids});w.version=w.version.checked_add(1).filter(|v|*v<=MAX_SAFE_INTEGER).ok_or("workspace version limit reached")?;Ok((w,result))
         })?.receipt;
         let cleanup_failed = self.store.cleanup_managed_files().is_err();

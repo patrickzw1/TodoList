@@ -63,9 +63,29 @@ export interface Task {
   activity: ActivityItem[];
 }
 
+export interface PlanEntry {
+  taskId: string;
+  date: string;
+}
+
+export interface UpdateChange {
+  field: string;
+  before?: string;
+  after?: string;
+}
+
+export interface UpdateInfo {
+  taskId: string;
+  activityId: string;
+  unread: boolean;
+  changes?: UpdateChange[];
+}
+
 export interface Workspace {
   version: number;
   projects: Project[];
   tasks: Task[];
   stickyTaskOrder?: string[];
+  dailyPlan?: PlanEntry[];
+  aiUpdates?: UpdateInfo[];
 }

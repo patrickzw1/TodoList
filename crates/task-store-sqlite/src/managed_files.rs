@@ -298,6 +298,8 @@ mod tests {
     fn workspace_with(file: ManagedFile) -> Workspace {
         Workspace {
             sticky_task_order: vec![],
+            daily_plan: vec![],
+            ai_updates: vec![],
             version: 1,
             projects: vec![Project {
                 id: "p".into(),

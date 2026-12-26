@@ -4,10 +4,11 @@ import { test } from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
 import { boundedActivity, taskAuditTimes, completionTime, taskWithUserActivity } from "../src/task-activity.ts";
+import { aiUpdates, markUpdatesRead, reconcileDailyState, scheduleTask } from "../src/daily-planning.ts";
 import { validateWorkspaceCompletion } from "../src/task-validation.ts";
 import { importedWorkspaceForSave } from "../src/workspace-backup.ts";
-import { checklistEditorEdit, checklistEditsOnLatest } from "../src/task-checklists.ts";
-import { getStickyTaskOrder, moveStickyTask, setTaskColorMark, setTaskPinned } from "../src/workspace-actions.ts";
+import { checklistEditorEdit, checklistEditsOnLatest, taskFieldEdits } from "../src/task-checklists.ts";
+import { applyTaskBatch, editTask, getStickyTaskOrder, moveStickyTask, setTaskColorMark, setTaskPinned } from "../src/workspace-actions.ts";
 
 function fixture(version = 10) {
   return { version, projects: [{ id: "p", name: "P", color: "#fff" }], tasks: [{
@@ -76,6 +77,7 @@ function driver({ desktop = true, desktopHostWithoutBridge = false, cacheFails =
     react, "@tauri-apps/api/core": { invoke }, "./seed": { seedWorkspace: fixture() },
     "./task-activity": { boundedActivity, taskAuditTimes, completionTime }, "./task-validation": { validateWorkspaceCompletion },
     "./workspace-actions": { getStickyTaskOrder },
+    "./daily-planning": { reconcileDailyState },
   };
   const exports = {};
   const source = ts.transpileModule(readFileSync(new URL("../src/workspace-store.ts", import.meta.url), "utf8"), {
@@ -343,6 +345,54 @@ test("restore retries on a concurrent MCP write and queued UI actions use author
   assert.equal(run.database.tasks[0].title, "After restore");
 });
 
+test("an editor title change survives a conflict without reverting MCP fields or checkboxes", async () => {
+  const external = {
+    description: "Progress from AI", status: "in_progress", priority: "high", tags: ["ai"],
+    dueDate: "2026-12-28", dueLabel: "2026-12-28", dependencies: ["Approval"],
+    acceptanceCriteria: [{ id: "confirm", title: "Check", completed: true }],
+    subtasks: [{ id: "s", title: "New step", completed: false }],
+  };
+  const run = driver({ beforeSave(database) {
+    database.version++;
+    Object.assign(database.tasks[0], external, { version: 2 });
+  } });
+  const hook = await run.mount();
+  const initial = hook.workspace.tasks[0];
+  const draft = { ...initial, tags: "", dueDate: "" };
+  assert.equal(hook.commit((current) => editTask(current, "t", taskFieldEdits(initial, draft))), false);
+  assert.ok(!run.calls.includes("save_workspace"));
+  const patch = taskFieldEdits(initial, { ...draft, title: "My title" });
+  hook.commit((current) => editTask(current, "t", patch));
+  const saved = await run.flush();
+  assert.equal(saved.storageState, "merged");
+  const task = run.database.tasks[0];
+  assert.equal(task.title, "My title");
+  for (const [key, value] of Object.entries(external)) assert.deepEqual(task[key], value, key);
+  assert.equal(task.version, 3);
+  assert.equal(task.activity.length, 1);
+  assert.equal(run.calls.filter((command) => command === "save_workspace").length, 2);
+});
+
+test("a batch retry with no remaining visible selections does not write a second time", async () => {
+  for (const action of ["archive", "delete"]) {
+    const archived = action === "delete";
+    const run = driver({ beforeSave(database) {
+      database.version++;
+      database.tasks[0].title = "Renamed by AI";
+    } });
+    Object.assign(run.database.tasks[0], { archived, pinned: false, attachments: [], images: [] });
+    const hook = await run.mount();
+    const filter = { view: { kind: archived ? "archived" : "all" }, scope: "all", searchQuery: "Task", today: "2026-12-26" };
+    hook.commit((current) => applyTaskBatch(current, ["t"], filter, action));
+    const saved = await run.flush();
+    assert.equal(saved.storageState, "merged", action);
+    assert.equal(run.calls.filter((command) => command === "save_workspace").length, 1, action);
+    assert.equal(run.database.tasks[0].title, "Renamed by AI", action);
+    assert.equal(run.database.tasks[0].archived, archived, action);
+    assert.deepEqual(run.database.tasks[0].activity, [], action);
+  }
+});
+
 test("an editor retry preserves latest checkbox state instead of re-confirming an MCP change", async () => {
   const run = driver({ beforeSave(database) {
     database.version++;
@@ -414,6 +464,63 @@ test("native sticky rebase leaves a concurrently archived target out of the orde
   assert.deepEqual(run.database.stickyTaskOrder, ["other"]);
   assert.equal(run.database.version, initialDatabase.version);
   assert.equal(run.render().workspace.tasks[0].archived, true);
+});
+
+test("a read and a queued daily plan survive a new MCP event at exactly the same timestamp", async () => {
+  const initialDatabase = fixture();
+  const event = { id: "old", action: "Codex 更新任务", actor: "codex", at: "2026-12-31T23:59:59Z" };
+  initialDatabase.tasks[0].activity = [event];
+  initialDatabase.aiUpdates = [{ taskId: "t", activityId: "old", unread: true }];
+  const run = driver({ initialDatabase, beforeSave(latest) {
+    latest.version++;
+    latest.tasks[0].version++;
+    latest.tasks[0].title = "MCP name";
+    latest.tasks[0].dueDate = "2026-12-31";
+    latest.tasks[0].activity.push({ ...event, id: "same-time" });
+    latest.aiUpdates.push({ taskId: "t", activityId: "same-time", unread: true });
+  } });
+  const state = await run.mount();
+  const visible = aiUpdates(state.workspace);
+  state.commit((current) => markUpdatesRead(current, visible));
+  state.commit((current) => scheduleTask(current, "t", "2027-01-01", null));
+  await run.flush();
+  assert.deepEqual(run.database.aiUpdates.map((e) => e.unread), [false, true]);
+  assert.deepEqual(run.database.dailyPlan, [{ taskId: "t", date: "2027-01-01" }]);
+  assert.equal(run.database.tasks[0].title, "MCP name");
+  assert.equal(run.database.tasks[0].dueDate, "2026-12-31");
+  assert.equal(run.database.tasks[0].version, 2);
+  assert.equal(run.database.tasks[0].activity.length, 2);
+});
+
+test("postponement cannot overwrite a concurrently rescheduled or archived task", async () => {
+  for (const archived of [true, false]) {
+    const initialDatabase = fixture();
+    initialDatabase.dailyPlan = [{ taskId: "t", date: "2026-12-30" }];
+    const run = driver({ initialDatabase, beforeSave(latest) {
+      latest.version++;
+      latest.tasks[0].archived = archived;
+      latest.dailyPlan = archived ? [] : [{ taskId: "t", date: "2026-12-31" }];
+    } });
+    const state = await run.mount();
+    state.commit((current) => scheduleTask(current, "t", "2027-01-01", "2026-12-30"));
+    await run.flush();
+    assert.equal(run.calls.filter((c) => c === "save_workspace").length, 1);
+    assert.deepEqual(run.database.dailyPlan, archived ? [] : [{ taskId: "t", date: "2026-12-31" }]);
+  }
+});
+
+test("archiving unplans a task while completed and reopened tasks keep their plan", async () => {
+  const cache = fixture();
+  cache.dailyPlan = [{ taskId: "t", date: "2026-12-30" }];
+  const run = driver({ desktop: false, initialCache: cache });
+  const state = await run.mount();
+  const patch = (edits) => state.commit((w) => ({ ...w, version: w.version + 1, tasks: [taskWithUserActivity(w.tasks[0], "编辑任务", edits)] }));
+  patch({ status: "done" });
+  patch({ status: "todo" });
+  assert.deepEqual(run.cached.dailyPlan, cache.dailyPlan);
+  patch({ archived: true, pinned: false });
+  patch({ archived: false });
+  assert.deepEqual(run.cached.dailyPlan, []);
 });
 
 test("color mark rebase changes only the requested color after a concurrent edit", async () => {

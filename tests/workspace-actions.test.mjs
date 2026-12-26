@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  archiveTasksById, deleteArchivedTasksById, deleteProjectWithTasks, moveProjectTasks,
+  applyTaskBatch, archiveTasksById, deleteArchivedTasksById, deleteProjectWithTasks, moveProjectTasks,
   moveProjectTasksToNewProject, reconcileSelectedTaskIds, reorderTaskSubset,
 } from "../src/workspace-actions.ts";
 
@@ -49,6 +49,35 @@ test("batch actions replay stable ids against latest archive state and leave hid
   latest.tasks.find((item) => item.id === "archived").archived = false;
   const deleted = deleteArchivedTasksById(latest, ["archived", "other"]);
   assert.deepEqual(deleted.tasks.map((item) => item.id), ["active", "archived", "other"]);
+});
+
+test("a batch operates only on the original selection still visible in the latest view", () => {
+  for (const action of ["archive", "delete"]) {
+    const archived = action === "delete";
+    const current = workspace();
+    const match = { ...task("keep", "source", archived), title: "Feature", status: "in_progress" };
+    current.tasks = [
+      match,
+      { ...match, id: "renamed", title: "Unrelated" },
+      { ...match, id: "inactive", status: "blocked" },
+      { ...match, id: "moved", projectId: "target", title: "Unrelated" },
+      { ...match, id: "restored", archived: !archived },
+      { ...match, id: "new" },
+    ];
+    if (!archived) current.tasks[3].title = "Feature";
+    const filter = {
+      view: archived ? { kind: "archived" } : { kind: "project", projectId: "source" },
+      scope: "active", searchQuery: "feature", today: "2026-12-26",
+    };
+    const ids = ["keep", "renamed", "inactive", "moved", "restored", "missing"];
+    const result = applyTaskBatch(current, ids, filter, action);
+    assert.equal(result.version, current.version + 1, action);
+    if (archived) assert.ok(!result.tasks.some((item) => item.id === "keep"));
+    else assert.equal(result.tasks[0].archived, true);
+    assert.deepEqual(result.tasks.filter((item) => item.id !== "keep"), current.tasks.slice(1), action);
+    assert.equal(applyTaskBatch(current, ids.slice(1), filter, action), current, action);
+    assert.equal(applyTaskBatch(current, ids, filter, archived ? "archive" : "delete"), current, action);
+  }
 });
 
 test("selection is limited to the current filtered result", () => {

@@ -1,4 +1,7 @@
+import packageJson from "../package.json" with { type: "json" };
 import { boundedActivity, completionTime, isCompletionTimestamp, taskAuditTimes } from "./task-activity.ts";
+import { isValidIsoDate, UNSCHEDULED_DUE_DATE } from "./date-utils.ts";
+import { isAIActivity, updateKey } from "./daily-planning.ts";
 import { isTaskColorMark } from "./task-color-marks.ts";
 import type { AcceptanceCriterion, ActivityItem, ManagedFile, Project, Subtask, Task, Workspace } from "./types";
 
@@ -144,6 +147,47 @@ function taskFrom(value: unknown, index: number): Task {
   return task;
 }
 
+function dailyState(item: Record<string, unknown>, tasks: Task[]) {
+  const taskMap = new Map(tasks.map((task) => [task.id, task]));
+  const result: Pick<Workspace, "dailyPlan" | "aiUpdates"> = {};
+  if (item.dailyPlan !== undefined) {
+    const seen = new Set<string>();
+    result.dailyPlan = array(item.dailyPlan, "每日计划").map((value) => {
+      const entry = record(value, "计划项");
+      const taskId = text(entry.taskId, "计划任务 ID");
+      const date = text(entry.date, "计划日期");
+      if (seen.has(taskId) || taskMap.get(taskId)?.archived !== false) throw new Error("计划中存在重复或不可用的任务");
+      if (!isValidIsoDate(date) || date === UNSCHEDULED_DUE_DATE) throw new Error("计划日期无效");
+      seen.add(taskId);
+      return { taskId, date };
+    });
+  }
+  if (item.aiUpdates !== undefined) {
+    const seen = new Set<string>();
+    result.aiUpdates = array(item.aiUpdates, "AI 更新").map((value) => {
+      const row = record(value, "AI 更新项");
+      const taskId = text(row.taskId, "更新任务 ID");
+      const activityId = text(row.activityId, "更新记录 ID");
+      const key = updateKey(taskId, activityId);
+      if (seen.has(key) || !taskMap.get(taskId)?.activity.some((event) => event.id === activityId && isAIActivity(event))) {
+        throw new Error("AI 更新引用了重复或无效的活动");
+      }
+      seen.add(key);
+      const unread = boolean(row.unread, "更新阅读状态");
+      const changes = optionalArray(row.changes, "更新明细").map((value) => {
+        const change = record(value, "变更");
+        return {
+          field: text(change.field, "变更字段"),
+          ...(change.before === undefined ? {} : { before: text(change.before, "变更前") }),
+          ...(change.after === undefined ? {} : { after: text(change.after, "变更后") }),
+        };
+      });
+      return { taskId, activityId, unread, ...(changes.length ? { changes } : {}) };
+    });
+  }
+  return result;
+}
+
 export function validateWorkspace(value: unknown): Workspace {
   const item = record(value, "任务库");
   const projects = array(item.projects, "项目列表").map(projectFrom);
@@ -156,11 +200,12 @@ export function validateWorkspace(value: unknown): Workspace {
   if (orphan) throw new Error(`任务“${orphan.title}”引用了不存在的项目`);
   return {
     version: integer(item.version, "任务库版本"), projects, tasks,
+    ...dailyState(item, tasks),
     ...(item.stickyTaskOrder === undefined ? {} : { stickyTaskOrder: stringArray(item.stickyTaskOrder, "便签任务顺序") }),
   };
 }
 
-export function createWorkspaceBackup(workspace: Workspace, exportedAt = Math.floor(Date.now() / 1000), appVersion = "0.2.2"): WorkspaceBackup {
+export function createWorkspaceBackup(workspace: Workspace, exportedAt = Math.floor(Date.now() / 1000), appVersion = packageJson.version): WorkspaceBackup {
   return {
     schemaVersion: BACKUP_SCHEMA_VERSION,
     exportedAt,

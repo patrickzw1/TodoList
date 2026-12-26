@@ -1,4 +1,6 @@
 import { taskWithUserActivity } from "./task-activity.ts";
+import { checklistEditsOnLatest, type TaskEditorPatch } from "./task-checklists.ts";
+import { visibleTasksForList, type TaskListFilter } from "./task-filtering.ts";
 import type { TaskColorMark } from "./task-color-marks";
 import type { ManagedFile, Project, Task, Workspace } from "./types";
 
@@ -44,6 +46,23 @@ export function setTaskPinned(workspace: Workspace, taskId: string, pinned: bool
   return changedWorkspace(workspace, workspace.tasks.map((item) => item === task
     ? taskWithUserActivity(task, pinned ? "置顶到桌面" : "取消桌面置顶", { pinned })
     : item));
+}
+
+export function editTask(workspace: Workspace, taskId: string, edits: TaskEditorPatch) {
+  const task = workspace.tasks.find((item) => item.id === taskId);
+  if (!task) return workspace;
+  const updated = taskWithUserActivity(task, "编辑任务", checklistEditsOnLatest(task, edits));
+  if (updated === task) return workspace;
+  return changedWorkspace(workspace, workspace.tasks.map((item) => item === task ? updated : item));
+}
+
+export function applyTaskBatch(workspace: Workspace, ids: string[], filter: TaskListFilter, action: "archive" | "delete") {
+  if ((action === "delete") !== (filter.view.kind === "archived")) return workspace;
+  // Re-evaluate the original selection on each retry, including after an external edit.
+  const visible = visibleTasksForList(workspace, filter);
+  const selected = reconcileSelectedTaskIds(ids, visible.map((task) => task.id));
+  if (!selected.size) return workspace;
+  return action === "delete" ? deleteArchivedTasksById(workspace, selected) : archiveTasksById(workspace, selected);
 }
 
 export function archiveTasksById(workspace: Workspace, taskIds: Iterable<string>) {

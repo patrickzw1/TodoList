@@ -356,8 +356,14 @@ impl SqliteTaskStore {
             task.attachments.push(file.clone());
         }
         task.version = next_task_version;
+        let activity_id = uuid::Uuid::new_v4().to_string();
+        updated.ai_updates.push(task_core::AiUpdate::for_event(
+            task_id,
+            &activity_id,
+            vec![],
+        ));
         task.push_activity(ActivityItem {
-            id: uuid::Uuid::new_v4().to_string(),
+            id: activity_id,
             actor: client.actor().into(),
             action: format!(
                 "{} 添加{}",
@@ -924,6 +930,8 @@ mod tests {
         let store = SqliteTaskStore::open(directory.path().join("audit.sqlite")).unwrap();
         let empty = Workspace {
             sticky_task_order: vec![],
+            daily_plan: vec![],
+            ai_updates: vec![],
             version: 1,
             projects: vec![Project {
                 id: "p".into(),
@@ -1172,6 +1180,8 @@ mod tests {
         let store = SqliteTaskStore::open(&database_path).expect("open store");
         let workspace = Workspace {
             sticky_task_order: vec![],
+            daily_plan: vec![],
+            ai_updates: vec![],
             version: 7,
             projects: vec![Project {
                 id: "project-1".into(),
@@ -1216,6 +1226,8 @@ mod tests {
         store
             .save_workspace(&Workspace {
                 sticky_task_order: vec![],
+                daily_plan: vec![],
+                ai_updates: vec![],
                 version: 1,
                 projects: vec![Project {
                     id: "project-1".into(),
@@ -1256,6 +1268,8 @@ mod tests {
         store
             .save_workspace(&Workspace {
                 sticky_task_order: vec![],
+                daily_plan: vec![],
+                ai_updates: vec![],
                 version: 1,
                 projects: vec![Project {
                     id: "project-1".into(),
@@ -1308,6 +1322,8 @@ mod tests {
         store
             .save_workspace(&Workspace {
                 sticky_task_order: vec![],
+                daily_plan: vec![],
+                ai_updates: vec![],
                 version: 1,
                 projects: vec![Project {
                     id: "project-1".into(),
@@ -1396,6 +1412,8 @@ mod tests {
         store
             .save_workspace(&Workspace {
                 sticky_task_order: vec![],
+                daily_plan: vec![],
+                ai_updates: vec![],
                 version: 1,
                 projects: vec![Project {
                     id: "project-1".into(),
@@ -1454,6 +1472,8 @@ mod tests {
         store
             .save_workspace(&Workspace {
                 sticky_task_order: vec![],
+                daily_plan: vec![],
+                ai_updates: vec![],
                 version: 1,
                 projects: vec![],
                 tasks: vec![],
@@ -1527,6 +1547,8 @@ mod tests {
         ));
         let workspace = Workspace {
             sticky_task_order: vec![],
+            daily_plan: vec![],
+            ai_updates: vec![],
             version: 3,
             projects: vec![Project {
                 id: "project-1".into(),

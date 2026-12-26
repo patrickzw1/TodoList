@@ -2,6 +2,8 @@
 
 TodoList exports one UTF-8 JSON file with `schemaVersion`, export time, app version and the current workspace. Schema version 2 contains projects, tasks, subtasks, acceptance criteria, dependencies, pin/archive state, attachment/image metadata, referenced managed-file content and the newest 100 activity entries per task. Version 1 backups remain importable and normalize missing attachment/image fields to empty lists.
 
+The optional workspace arrays `dailyPlan` and `aiUpdates` travel in the same snapshot. Their absence in older backups means no saved plan or unread markers. A plan contains one valid local calendar date per active task and preserves manual order independently of deadlines and pins. Update keys pair a task id with a retained AI activity id and carry the read flag and any structured changes. Both import layers reject duplicate keys, invalid plan dates, archived or missing plan owners, and missing or non-AI event references before replacement. Reading an older activity needs no synthetic update record.
+
 Desktop builds use the operating system's native open/save dialogs. Export writes only the exact file selected by the user, rejects symlink or non-file targets, writes through a temporary file in the same directory and leaves neighboring files untouched. Import only reads the selected regular file and never modifies the source backup.
 
 Both the TypeScript preview layer and the Rust desktop layer reject invalid JSON, files larger than 25 MB, unsupported schema versions, duplicate project/task ids and tasks that reference missing projects. Selecting a backup does not change data: the UI first shows its timestamp and project/task counts, and replacement requires a separate explicit confirmation.

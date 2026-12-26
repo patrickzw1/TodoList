@@ -1,38 +1,70 @@
-import type { Workspace } from "./types";
+import { localIsoDate, UNSCHEDULED_DUE_DATE } from "./date-utils";
+import { dayOffset } from "./daily-planning";
+import type { Task, Workspace } from "./types";
+
+// These examples are used only in an explicitly requested browser demo.
+const today = localIsoDate();
+const yesterday = dayOffset(today, -1);
+function at(time: string, day = today) {
+  return new Date(day + "T" + time + ":00").toISOString();
+}
+
+function demoTask(id: string, projectId: string, title: string, updatedAt: string, patch: Partial<Task> = {}): Task {
+  const createdAt = at("09:20", dayOffset(today, -7));
+  return {
+    id, projectId, title, description: "", status: "todo", priority: "medium",
+    dueLabel: "未安排", dueDate: UNSCHEDULED_DUE_DATE, tags: [], source: "手动创建",
+    archived: false, pinned: false, version: 2, subtasks: [], acceptanceCriteria: [],
+    attachments: [], images: [], dependencies: [], createdAt, updatedAt,
+    activity: [{ id: id + "-create", actor: "user", action: "创建任务", at: createdAt }], ...patch,
+  };
+}
 
 export const seedWorkspace: Workspace = {
   version: 18,
   projects: [
-    { id: "personal-site", name: "个人网站发布", color: "#1665e8" },
-    { id: "mcp-todo", name: "MCP Todo", color: "#7c5ce7" },
-    { id: "research", name: "研究笔记", color: "#269b58" },
+    { id: "mobile", name: "移动端", color: "#494949" },
+    { id: "site", name: "个人网站", color: "#535353" },
+    { id: "desk", name: "任务台", color: "#515151" },
+  ],
+  dailyPlan: [
+    { taskId: "login", date: today },
+    { taskId: "screens", date: today },
+    { taskId: "search", date: today },
+    { taskId: "notes", date: yesterday },
+    { taskId: "payment", date: today },
+  ],
+  aiUpdates: [
+    { taskId: "screens", activityId: "screens-v2", unread: true, changes: [{ field: "子任务", before: "0/3", after: "1/3" }] },
+    { taskId: "payment", activityId: "payment-v2", unread: true, changes: [{ field: "状态", before: "进行中", after: "已阻塞" }, { field: "依赖" }] },
   ],
   tasks: [
-    {
-      id: "publish-docs", projectId: "personal-site", title: "完善发布说明文档", description: "整理本次网站发布范围、回滚方式与维护说明。", status: "todo", priority: "medium", dueLabel: "今天", dueDate: "2026-09-01", tags: ["发布"], source: "手动创建", archived: false, pinned: false, version: 2, subtasks: [], acceptanceCriteria: [{ id: "c1", title: "发布步骤清晰", completed: false }, { id: "c2", title: "回滚路径可执行", completed: false }], attachments: [], images: [], dependencies: [], activity: [{ id: "a1", action: "创建任务", actor: "user", at: "8月31日 10:12" }],
-    },
-    {
-      id: "preflight", projectId: "personal-site", title: "运行发布前测试", description: "完成主流浏览器和部署环境的发布前验证。", status: "in_progress", priority: "high", dueLabel: "今天", dueDate: "2026-09-01", tags: ["测试", "发布"], source: "手动创建", archived: false, pinned: true, version: 4,
-      subtasks: [{ id: "s1", title: "检查测试环境配置", completed: true }, { id: "s2", title: "执行冒烟测试", completed: false }, { id: "s3", title: "执行兼容性测试", completed: false }],
-      acceptanceCriteria: [{ id: "c3", title: "所有核心功能通过测试", completed: false }, { id: "c4", title: "关键页面在主流浏览器正常显示", completed: false }, { id: "c5", title: "无严重兼容性或崩溃问题", completed: false }], attachments: [], images: [], dependencies: ["部署发布清单"], activity: [{ id: "a2", action: "添加了子任务", actor: "user", at: "8月31日 10:18" }, { id: "a3", action: "优先级更新为高", actor: "user", at: "8月31日 10:40" }],
-    },
-    {
-      id: "screenshots", projectId: "personal-site", title: "更新网站截图", description: "替换发布说明中已过期的界面截图。", status: "todo", priority: "low", dueLabel: "明天", dueDate: "2026-09-02", tags: [], source: "手动创建", archived: false, pinned: false, version: 1, subtasks: [], acceptanceCriteria: [], attachments: [], images: [], dependencies: [], activity: [],
-    },
-    {
-      id: "permissions", projectId: "mcp-todo", title: "完善权限与角色设计", description: "确定本地 MCP 的项目共享范围和读写边界。", status: "todo", priority: "medium", dueLabel: "今天", dueDate: "2026-09-01", tags: ["MCP"], source: "Codex 创建", archived: false, pinned: false, version: 1, subtasks: [], acceptanceCriteria: [{ id: "c6", title: "读写权限可分别控制", completed: false }], attachments: [], images: [], dependencies: [], activity: [{ id: "a4", action: "Codex 创建任务", actor: "codex", at: "9月1日 09:20" }],
-    },
-    {
-      id: "connection-docs", projectId: "mcp-todo", title: "编写连接与权限文档", description: "为 Codex MCP 本地连接整理安装与排错步骤。", status: "todo", priority: "medium", dueLabel: "明天", dueDate: "2026-09-02", tags: ["文档"], source: "Codex 创建", archived: false, pinned: false, version: 1, subtasks: [], acceptanceCriteria: [], attachments: [], images: [], dependencies: [], activity: [],
-    },
-    {
-      id: "conflicts", projectId: "mcp-todo", title: "实现冲突处理规则", description: "用户修改优先；过期版本写入必须重新读取并安全合并。", status: "blocked", priority: "high", dueLabel: "逾期 1 天", dueDate: "2026-08-31", tags: ["同步"], source: "Codex 创建", archived: false, pinned: false, version: 3, subtasks: [], acceptanceCriteria: [{ id: "c7", title: "同字段冲突不静默覆盖", completed: false }], attachments: [], images: [], dependencies: ["事件日志设计"], activity: [],
-    },
-    {
-      id: "llm-paper", projectId: "research", title: "阅读论文：LLM 工具链综述", description: "提炼 MCP、Skill 和本地工具协作的设计模式。", status: "done", priority: "low", dueLabel: "今天", dueDate: "2026-09-01", tags: ["阅读"], source: "手动创建", archived: false, pinned: false, version: 2, subtasks: [], acceptanceCriteria: [], attachments: [], images: [], dependencies: [], activity: [],
-    },
-    {
-      id: "experiment-notes", projectId: "research", title: "整理实验记录", description: "把最近的工具调用实验整理为可检索记录。", status: "todo", priority: "medium", dueLabel: "明天", dueDate: "2026-09-02", tags: [], source: "手动创建", archived: false, pinned: false, version: 1, subtasks: [], acceptanceCriteria: [], attachments: [], images: [], dependencies: [], activity: [],
-    },
+    demoTask("login", "mobile", "修复登录后白屏", at("10:24"), {
+      description: "从后台切回应用后重新登录，检查首页是否正确加载。", status: "in_progress",
+      priority: "high", dueDate: today, dueLabel: "今天", tags: ["登录", "回归"],
+      acceptanceCriteria: [{ id: "home", title: "重新登录后能正常看到首页", completed: false }],
+    }),
+    demoTask("startup", "mobile", "优化启动耗时", at("12:30", yesterday), { description: "记录冷启动时长，检查首屏加载顺序。" }),
+    demoTask("screens", "site", "更新网站截图", at("11:03"), {
+      description: "替换产品页中已经过期的截图。", status: "in_progress",
+      subtasks: ["桌面首页", "任务详情", "移动端首页"].map((title, i) => ({ id: "s" + i, title, completed: i === 0 })),
+      activity: [{ id: "screens-v2", action: "Codex 更新任务", actor: "codex", at: at("11:03") }],
+    }),
+    demoTask("home", "site", "调整首页文案", at("14:15", dayOffset(today, -2))),
+    demoTask("search", "desk", "整理搜索交互", at("09:41"), {
+      description: "搜索时保留当前项目范围，清空后回到原来的任务列表。",
+    }),
+    demoTask("filters", "desk", "优化筛选逻辑", at("09:30", dayOffset(today, -3))),
+    demoTask("notes", "site", "补充发布说明", at("13:00", dayOffset(today, -4))),
+    demoTask("payment", "mobile", "确认支付回调", at("09:18", yesterday), {
+      description: "拿到测试账号后验证支付成功与取消两条路径。", status: "blocked", priority: "high",
+      dependencies: ["等沙盒账号"],
+      activity: [{ id: "payment-v2", action: "Claude Code 更新任务", actor: "claude_code", at: at("09:18", yesterday) }],
+    }),
+    demoTask("shortcuts", "desk", "增加批量录入快捷键", at("11:20", dayOffset(today, -4)), {
+      source: "Codex 创建", activity: [{ id: "shortcuts-v1", action: "Codex 创建任务", actor: "codex", at: at("11:20", dayOffset(today, -4)) }],
+    }),
+    demoTask("release", "site", "检查发布链接", at("09:15"), { status: "done", completedAt: at("09:15") }),
+    demoTask("cache", "mobile", "清理测试缓存", at("08:23"), { status: "done", completedAt: at("08:23") }),
   ],
 };

@@ -281,6 +281,64 @@ impl Task {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanEntry {
+    pub task_id: String,
+    pub date: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateChange {
+    pub field: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<String>,
+}
+
+/// The activity itself stays on the task. Reading it only changes workspace metadata.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiUpdate {
+    pub task_id: String,
+    pub activity_id: String,
+    pub unread: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<UpdateChange>,
+}
+
+impl PlanEntry {
+    fn is_active(&self, tasks: &HashMap<&str, &Task>) -> bool {
+        tasks
+            .get(self.task_id.as_str())
+            .is_some_and(|t| !t.archived)
+    }
+}
+
+impl AiUpdate {
+    fn is_retained(&self, tasks: &HashMap<&str, &Task>) -> bool {
+        tasks.get(self.task_id.as_str()).is_some_and(|task| {
+            task.activity.iter().any(|event| {
+                event.id == self.activity_id
+                    && matches!(
+                        event.actor.as_str(),
+                        "ai" | "codex" | "claude_code" | "deepseek_harness"
+                    )
+            })
+        })
+    }
+
+    pub fn for_event(task_id: &str, activity_id: &str, changes: Vec<UpdateChange>) -> Self {
+        Self {
+            task_id: task_id.to_owned(),
+            activity_id: activity_id.to_owned(),
+            unread: true,
+            changes,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Workspace {
@@ -289,9 +347,50 @@ pub struct Workspace {
     pub tasks: Vec<Task>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sticky_task_order: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub daily_plan: Vec<PlanEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ai_updates: Vec<AiUpdate>,
 }
 
 impl Workspace {
+    fn reconcile_daily_state(&mut self) {
+        if self.daily_plan.is_empty() && self.ai_updates.is_empty() {
+            return;
+        }
+        let tasks: HashMap<_, _> = self.tasks.iter().map(|t| (t.id.as_str(), t)).collect();
+        self.daily_plan.retain(|entry| entry.is_active(&tasks));
+        self.ai_updates.retain(|row| row.is_retained(&tasks));
+    }
+
+    pub fn validate_daily_state(&self) -> Result<(), String> {
+        if self.daily_plan.is_empty() && self.ai_updates.is_empty() {
+            return Ok(());
+        }
+        let tasks: HashMap<_, _> = self.tasks.iter().map(|t| (t.id.as_str(), t)).collect();
+        let mut plans = HashSet::new();
+        for entry in &self.daily_plan {
+            let valid_date = chrono::NaiveDate::parse_from_str(&entry.date, "%Y-%m-%d")
+                .is_ok_and(|date| date.to_string() == entry.date);
+            if !valid_date
+                || entry.date.len() != 10
+                || entry.date.starts_with("0000")
+                || entry.date == "9999-12-31"
+                || !plans.insert(&entry.task_id)
+                || !entry.is_active(&tasks)
+            {
+                return Err("Invalid daily plan entry".into());
+            }
+        }
+        let mut updates = HashSet::new();
+        for row in &self.ai_updates {
+            if !updates.insert((&row.task_id, &row.activity_id)) || !row.is_retained(&tasks) {
+                return Err("Invalid AI update reference".into());
+            }
+        }
+        Ok(())
+    }
+
     /// Keep pinned tasks in their saved note order, then append new pins in
     /// snapshot order. Legacy workspaces start with an empty saved order.
     pub fn reconcile_sticky_task_order(&mut self) {
@@ -416,6 +515,7 @@ impl Workspace {
         for task in &mut self.tasks {
             task.trim_activity();
         }
+        self.reconcile_daily_state();
     }
 
     pub fn backfill_completed_at(&mut self) {
@@ -425,6 +525,7 @@ impl Workspace {
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        self.validate_daily_state()?;
         for task in &self.tasks {
             for (name, timestamp) in [
                 ("createdAt", &task.created_at),
@@ -464,6 +565,8 @@ mod tests {
     fn rejects_tasks_that_reference_missing_projects() {
         let workspace = Workspace {
             sticky_task_order: vec![],
+            daily_plan: vec![],
+            ai_updates: vec![],
             version: 1,
             projects: vec![],
             tasks: vec![Task {
@@ -618,9 +721,54 @@ mod tests {
     }
 
     #[test]
+    fn daily_state_is_optional_validated_and_pruned_with_its_owners() {
+        let mut workspace: Workspace = serde_json::from_value(serde_json::json!({
+            "version": 1, "projects": [], "tasks": []
+        }))
+        .unwrap();
+        assert!(workspace.daily_plan.is_empty() && workspace.ai_updates.is_empty());
+        let mut item = task("t", "p", false);
+        item.push_activity(ActivityItem {
+            id: "event".into(),
+            actor: "codex".into(),
+            action: "Codex 更新任务".into(),
+            at: "2026-12-26T10:00:00Z".into(),
+        });
+        workspace.tasks.push(item);
+        workspace
+            .ai_updates
+            .push(AiUpdate::for_event("t", "event", vec![]));
+        workspace.daily_plan.push(PlanEntry {
+            task_id: "t".into(),
+            date: "2024-02-29".into(),
+        });
+        assert!(workspace.validate_daily_state().is_ok());
+        let json = serde_json::to_value(&workspace).unwrap();
+        assert_eq!(json["aiUpdates"][0]["activityId"], "event");
+        assert_eq!(json["dailyPlan"][0]["taskId"], "t");
+        for date in ["2026-02-29", "2026-1-1", "9999-12-31", "0000-01-01"] {
+            workspace.daily_plan[0].date = date.into();
+            assert!(workspace.validate_daily_state().is_err(), "{date}");
+        }
+        workspace.daily_plan[0].date = "2026-12-26".into();
+        workspace.daily_plan.push(workspace.daily_plan[0].clone());
+        assert!(workspace.validate_daily_state().is_err());
+        workspace.tasks[0].archived = true;
+        workspace.trim_activity();
+        assert!(workspace.daily_plan.is_empty());
+        assert_eq!(workspace.ai_updates.len(), 1);
+        workspace.tasks[0].activity.clear();
+        assert!(workspace.validate_daily_state().is_err());
+        workspace.trim_activity();
+        assert!(workspace.ai_updates.is_empty());
+    }
+
+    #[test]
     fn reorders_only_the_requested_group_without_changing_task_versions() {
         let mut workspace = Workspace {
             sticky_task_order: vec![],
+            daily_plan: vec![],
+            ai_updates: vec![],
             version: 7,
             projects: vec![
                 Project {
@@ -666,6 +814,8 @@ mod tests {
     fn rejects_incomplete_duplicate_and_cross_group_orders_without_partial_changes() {
         let workspace = Workspace {
             sticky_task_order: vec![],
+            daily_plan: vec![],
+            ai_updates: vec![],
             version: 3,
             projects: vec![
                 Project {
@@ -714,6 +864,8 @@ mod tests {
     fn rejects_reorder_when_workspace_version_cannot_increment_safely() {
         let mut workspace = Workspace {
             sticky_task_order: vec![],
+            daily_plan: vec![],
+            ai_updates: vec![],
             version: MAX_SAFE_INTEGER,
             projects: vec![Project {
                 id: "p1".into(),

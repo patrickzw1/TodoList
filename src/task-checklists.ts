@@ -1,3 +1,4 @@
+import { normalizeOptionalDueDate, UNSCHEDULED_DUE_DATE } from "./date-utils.ts";
 import type { AcceptanceCriterion, Subtask, Task } from "./types";
 
 type ChecklistItem = Subtask | AcceptanceCriterion;
@@ -18,7 +19,39 @@ export interface TaskChecklistEdits {
   acceptanceCriteria?: ChecklistEditorEdit;
 }
 
-export type TaskEditorPatch = Omit<Partial<Task>, "subtasks" | "acceptanceCriteria"> & TaskChecklistEdits;
+type TaskFields = Pick<Task, "title" | "description" | "projectId" | "status" | "priority" | "dueDate" | "tags" | "dependencies">;
+type TaskFieldDraft = Omit<TaskFields, "tags"> & { tags: string };
+export type TaskEditorPatch = Partial<TaskFields & Pick<Task, "dueLabel">> & TaskChecklistEdits;
+
+function splitTags(value: string) {
+  return [...new Set(value.split(/[,，\n]/).map((item) => item.trim()).filter(Boolean))];
+}
+
+function sameEntries(a: string[], b: string[]) {
+  return a.length === b.length && a.every((entry, index) => entry === b[index]);
+}
+
+// Compare the draft to the values at open, never to a newer task from another client.
+export function taskFieldEdits(initial: TaskFields, draft: TaskFieldDraft): TaskEditorPatch {
+  const edits: TaskEditorPatch = {};
+  const title = draft.title.trim();
+  const description = draft.description.trim();
+  if (title !== initial.title.trim()) edits.title = title;
+  if (description !== initial.description.trim()) edits.description = description;
+  if (draft.projectId !== initial.projectId) edits.projectId = draft.projectId;
+  if (draft.status !== initial.status) edits.status = draft.status;
+  if (draft.priority !== initial.priority) edits.priority = draft.priority;
+  const dueDate = normalizeOptionalDueDate(draft.dueDate);
+  if (dueDate !== normalizeOptionalDueDate(initial.dueDate)) {
+    edits.dueDate = dueDate;
+    edits.dueLabel = dueDate === UNSCHEDULED_DUE_DATE ? "未安排" : dueDate;
+  }
+  const tags = splitTags(draft.tags);
+  if (!sameEntries(tags, splitTags(initial.tags.join("，")))) edits.tags = tags;
+  const dependencies = draft.dependencies.map((value) => value.trim());
+  if (!sameEntries(dependencies, initial.dependencies.map((value) => value.trim()))) edits.dependencies = dependencies;
+  return edits;
+}
 
 export function checklistEditorEdit(existing: ChecklistItem[], draft: ChecklistDraftItem[]) {
   const existingById = new Map(existing.map((item) => [item.id, item]));
@@ -34,7 +67,7 @@ export function checklistEditorEdit(existing: ChecklistItem[], draft: ChecklistD
   const deletedIds = existing.filter((item) => !presentIds.has(item.id)).map((item) => item.id);
   const titleEdits = normalizedDraft.filter((item) => {
     const current = existingById.get(item.id);
-    return current && current.title !== item.title;
+    return current && current.title.trim() !== item.title;
   });
   const additions = normalizedDraft
     .filter((item) => !existingById.has(item.id))

@@ -323,6 +323,99 @@ fn item_edits(
     }
     Ok(result)
 }
+fn activity_changes(old: &Task, new: &Task, projects: &[Project]) -> Vec<task_core::UpdateChange> {
+    use task_core::UpdateChange;
+    fn values(field: &str, before: &str, after: &str) -> UpdateChange {
+        let changed = before != after;
+        UpdateChange {
+            field: field.into(),
+            before: changed.then(|| before.chars().take(60).collect()),
+            after: changed.then(|| after.chars().take(60).collect()),
+        }
+    }
+    let status = |v: &TaskStatus| match v {
+        TaskStatus::Todo => "待开始",
+        TaskStatus::InProgress => "进行中",
+        TaskStatus::Blocked => "已阻塞",
+        TaskStatus::Done => "已完成",
+    };
+    let priority = |v: &Priority| match v {
+        Priority::High => "高",
+        Priority::Medium => "中",
+        Priority::Low => "低",
+    };
+    let project = |id: &str| {
+        projects
+            .iter()
+            .find(|p| p.id == id)
+            .map_or("原项目", |p| p.name.as_str())
+    };
+    fn date(v: &str) -> &str {
+        if v == "9999-12-31" {
+            "未安排"
+        } else {
+            v
+        }
+    }
+    let mut changes = Vec::new();
+    if old.status != new.status {
+        changes.push(values("状态", status(&old.status), status(&new.status)));
+    }
+    if old.priority != new.priority {
+        changes.push(values(
+            "优先级",
+            priority(&old.priority),
+            priority(&new.priority),
+        ));
+    }
+    if old.due_date != new.due_date {
+        changes.push(values("截止日", date(&old.due_date), date(&new.due_date)));
+    }
+    if old.project_id != new.project_id {
+        changes.push(values(
+            "项目",
+            project(&old.project_id),
+            project(&new.project_id),
+        ));
+    }
+    if old.archived != new.archived {
+        let label = |archived| if archived { "已归档" } else { "未归档" };
+        changes.push(values("归档", label(old.archived), label(new.archived)));
+    }
+    if old.subtasks != new.subtasks {
+        let progress = |t: &Task| {
+            format!(
+                "{}/{}",
+                t.subtasks.iter().filter(|s| s.completed).count(),
+                t.subtasks.len()
+            )
+        };
+        changes.push(values("子任务", &progress(old), &progress(new)));
+    }
+    if old.acceptance_criteria != new.acceptance_criteria {
+        let progress = |t: &Task| {
+            format!(
+                "{}/{}",
+                t.acceptance_criteria.iter().filter(|s| s.completed).count(),
+                t.acceptance_criteria.len()
+            )
+        };
+        changes.push(values("验收标准", &progress(old), &progress(new)));
+    }
+    // Record which free-text sections changed without retaining deleted text.
+    for (changed, field) in [
+        (old.title != new.title, "标题"),
+        (old.description != new.description, "描述"),
+        (old.dependencies != new.dependencies, "依赖"),
+        (old.tags != new.tags, "标签"),
+    ] {
+        if changed {
+            changes.push(values(field, "", ""));
+        }
+    }
+    changes
+}
+
 pub fn apply(
     workspace: &mut Workspace,
     input: &UpdateTaskInput,
@@ -511,7 +604,7 @@ pub fn apply(
     task.completed_at = if task.status != TaskStatus::Done {
         None
     } else if old.status == TaskStatus::Done {
-        old.completed_at
+        old.completed_at.clone()
     } else {
         Some(chrono::Utc::now().to_rfc3339())
     };
@@ -520,8 +613,14 @@ pub fn apply(
         .checked_add(1)
         .filter(|v| *v <= MAX_SAFE_INTEGER)
         .ok_or("task version limit reached")?;
+    let activity_id = Uuid::new_v4().to_string();
+    workspace.ai_updates.push(task_core::AiUpdate::for_event(
+        &task.id,
+        &activity_id,
+        activity_changes(&old, task, &workspace.projects),
+    ));
     task.push_activity(ActivityItem {
-        id: Uuid::new_v4().to_string(),
+        id: activity_id,
         action: format!("{} 更新任务", client.label()),
         actor: client.actor().into(),
         at: chrono::Utc::now().to_rfc3339(),

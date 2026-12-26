@@ -13,7 +13,23 @@ await copyFile(original, executable);
 const databasePath = join(root, "fixture.sqlite");
 const db = new DatabaseSync(databasePath);
 db.exec("CREATE TABLE workspace_snapshot (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL, payload_json TEXT NOT NULL, updated_at INTEGER NOT NULL)");
-const fixture = { version: 1, projects: [{ id: "p", name: "Fixture", color: "#1264f4" }], tasks: [] };
+const scheduled = {
+  id: "planned", title: "Scheduled", projectId: "p", description: "", status: "todo", priority: "high",
+  dueLabel: "未安排", dueDate: "2026-12-30", tags: [], source: "手动创建", archived: false, pinned: false,
+  version: 1, subtasks: [], acceptanceCriteria: [], attachments: [], images: [], dependencies: [],
+  activity: [{ id: "old", actor: "ai", at: "2026-12-25T12:30:00Z", action: "AI 更新任务" }],
+};
+const fixture = {
+  version: 1, projects: [{ id: "p", name: "Fixture", color: "#1264f4" }],
+  tasks: [scheduled, { ...scheduled, id: "tomorrow", activity: [] }],
+  dailyPlan: [{ taskId: "tomorrow", date: "2026-12-27" }, { taskId: "planned", date: "2026-12-26" }],
+  aiUpdates: [{ taskId: "planned", activityId: "old", unread: false }],
+};
+function snapshot() {
+  const connection = new DatabaseSync(databasePath, { readOnly: true });
+  try { return JSON.parse(connection.prepare("SELECT payload_json FROM workspace_snapshot WHERE id = 1").get().payload_json); }
+  finally { connection.close(); }
+}
 db.prepare("INSERT INTO workspace_snapshot VALUES(1,?,?,0)").run(1, JSON.stringify(fixture)); db.close();
 const file = join(root, "source.pdf"); await writeFile(file, "source remains unchanged");
 const clients = [];
@@ -91,10 +107,22 @@ try {
   assert.equal(latest.attachments[0].localPath, attached.file.localPath);
   decoded(await cc.call("update_task", { task_id: task.id, expected_version: latest.version, tags: ["preserve source"] }));
   assert.ok((await cc.call("get_task_activity", { task_id: task.id, limit: 1, cursor: history.nextCursor })).isError);
+  decoded(await codex.call("update_task", { task_id: scheduled.id, expected_version: 1, status: "in_progress" }));
   await dsh.close(); const restarted = start("deepseek_harness"); await initialize(restarted, "2026-07-28");
   const persisted = decoded(await restarted.call("get_task", { task_id: task.id })).task;
   assert.equal(persisted.source, "Codex 创建"); assert.equal(persisted.attachments.length, 1); assert.deepEqual(persisted.tags, ["preserve source"]);
   assert.equal(persisted.attachments[0].localPath, attached.file.localPath);
+  const after = snapshot();
+  assert.deepEqual(after.dailyPlan, fixture.dailyPlan);
+  assert.deepEqual(after.aiUpdates[0], fixture.aiUpdates[0]);
+  assert.equal(after.aiUpdates.filter((row) => row.unread).length, 8, "4 creates, one winning edit, one file, tags and status");
+  const planTask = decoded(await restarted.call("get_task", { task_id: scheduled.id })).task;
+  assert.equal(planTask.dueDate, "2026-12-30");
+  const change = after.aiUpdates.find((row) => row.taskId === scheduled.id && row.unread);
+  assert.deepEqual(change.changes, [{ field: "状态", before: "待开始", after: "进行中" }]);
+  decoded(await restarted.call("update_task", { task_id: scheduled.id, expected_version: planTask.version, archived: true }));
+  assert.deepEqual(snapshot().dailyPlan, [fixture.dailyPlan[0]]);
+  console.log("PASS: daily order, deadlines, event identity, attachment retry, archive and read metadata across restart");
   console.log("PASS: independent processes, shared isolated DB, client origins, scoped retry ids, atomic version conflict, stale cursors, attachment retry, restart persistence");
 } finally {
   await Promise.allSettled(clients.filter((c) => c.process.exitCode === null).map((c) => c.close()));

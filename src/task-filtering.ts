@@ -1,4 +1,4 @@
-import type { Project, Task } from "./types";
+import type { Project, Task, Workspace } from "./types";
 import { isDueDateOnOrBefore, isValidIsoDate, parseIsoDate, taskDueLabel, UNSCHEDULED_DUE_DATE } from "./date-utils.ts";
 import { completionDate, completionDateTime, completionTime, taskAuditTimes } from "./task-activity.ts";
 
@@ -81,6 +81,18 @@ export function filterTaskScope(tasks: Task[], scope: TaskScope, today: string) 
   return tasks.filter((task) => task.status === (scope === "active" ? "in_progress" : "done"));
 }
 
+export interface TaskListFilter {
+  view: TaskListView;
+  scope: TaskScope;
+  today: string;
+  searchQuery: string;
+}
+
+export function visibleTasksForList(workspace: Workspace, { view, scope, today, searchQuery }: TaskListFilter) {
+  const tasks = tasksForView(workspace.tasks, view, today);
+  return searchTasks(filterTaskScope(tasks, scope, today), workspace.projects, searchQuery);
+}
+
 export function searchTasks(tasks: Task[], projects: Project[], searchQuery: string) {
   const query = searchQuery.trim().toLocaleLowerCase();
   if (!query) return tasks;
@@ -91,7 +103,11 @@ export function searchTasks(tasks: Task[], projects: Project[], searchQuery: str
       task.description,
       projectName,
       ...task.tags,
+      ...task.subtasks.map((subtask) => subtask.title),
       ...task.acceptanceCriteria.map((criterion) => criterion.title),
+      ...task.dependencies,
+      ...task.attachments.map((file) => file.originalName),
+      ...task.images.map((image) => image.originalName),
     ]
       .join("\n")
       .toLocaleLowerCase()

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { BACKUP_SCHEMA_VERSION, createWorkspaceBackup, importedWorkspaceForSave, parseWorkspaceBackup } from "../src/workspace-backup.ts";
 
@@ -21,6 +22,11 @@ test("historical Codex and new local AI client origins round trip", () => {
     const result = parseWorkspaceBackup(JSON.stringify(createWorkspaceBackup(fixture)));
     assert.equal(result.workspace.tasks[0].source, source); assert.equal(result.workspace.tasks[0].activity[0].actor, actor);
   }
+});
+
+test("browser backups default to the current application version", () => {
+  const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  assert.equal(createWorkspaceBackup(workspace()).appVersion, manifest.version);
 });
 
 test("TodoList backup round trips its metadata and workspace", () => {

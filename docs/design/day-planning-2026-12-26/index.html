@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>收集箱、今日计划与 AI 更新 · TodoList</title>
+  <link rel="stylesheet" href="../design.css">
+  <style>
+    .gallery { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:18px; margin:18px 0 }
+    .gallery img { height:auto }
+    summary { cursor:pointer }
+    .large { max-width:1000px }
+    @media (max-width:900px){.gallery{grid-template-columns:1fr}}
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <p class="meta"><a href="../index.html">设计索引</a> · TodoList · 2026-12-26</p>
+    <h1>收集箱、今日计划与 AI 更新</h1>
+    <p id="decision">已选定第二轮第 1 张「静白单列」为实现基准。收集箱保留任务原项目。</p>
+    <p><a href="brief.md">范围与状态矩阵</a> · <a href="flows/daily.mmd">可编辑流程图</a> · <a href="references.md">参考案例</a></p>
+  </header>
+  <section>
+    <h2>第二轮 · 项目与日常工作</h2>
+    <p>按聊天显示的顺序排列。选择图片查看原尺寸。全部为设计方向稿，非应用截图。</p>
+    <div class="gallery">
+      <figure id="R2-1"><a href="images/r2-1-quiet.png"><img src="images/r2-1-quiet.png" width="1487" height="1058" alt="静白单列"></a><figcaption>R2-1 · 已选定 · 静白单列 · 1487 × 1058</figcaption></figure>
+      <figure id="R2-2"><a href="images/r2-2-hills.png"><img src="images/r2-2-hills.png" width="1487" height="1058" alt="山景与右侧动态"></a><figcaption>R2-2 · 山景与右侧动态 · 1487 × 1058</figcaption></figure>
+      <figure id="R2-3"><a href="images/r2-3-graphite.png"><img src="images/r2-3-graphite.png" width="1487" height="1058" alt="石墨项目树"></a><figcaption>R2-3 · 石墨项目树 · 1487 × 1058</figcaption></figure>
+    </div>
+    <details>
+      <summary>第一轮 · 均未采用</summary>
+      <div class="gallery">
+      <figure id="V1"><a href="images/v1-light-list.png"><img src="images/v1-light-list.png" width="1487" height="1058" alt="浅蓝侧栏清单"></a><figcaption>V1 · 浅蓝侧栏清单 · 1487 × 1058</figcaption></figure>
+      <figure id="V2"><a href="images/v2-split-inbox.png"><img src="images/v2-split-inbox.png" width="1487" height="1058" alt="并排收集箱与计划"></a><figcaption>V2 · 并排收集箱与计划 · 1487 × 1058</figcaption></figure>
+      <figure id="V3"><a href="images/v3-night-focus.png"><img src="images/v3-night-focus.png" width="1487" height="1058" alt="深色首要任务与动态"></a><figcaption>V3 · 深色首要任务与动态 · 1487 × 1058</figcaption></figure>
+      </div>
+    </details>
+  </section>
+  <section>
+    <h2>一天中的任务流转</h2>
+    <ol class="flow">
+      <li><strong>先记下来</strong><p>随手记或由 AI 记录。已有和新建任务都按原项目保留，未完成、未归档、未设截止日、未安排计划的任务进入收集箱。</p></li>
+      <li><strong>选出今天要做的事</strong><p>加入今天后单独排序。真实截止日仍然有效，上次未完成的事可以继续或推迟。</p></li>
+      <li><strong>查看变动</strong><p>按实际操作者展示 AI 活动。阅读状态与验收、完成各自独立。</p></li>
+      <li><strong>确认完成</strong><p>验收标准全部确认后才可完成。已完成列表默认折叠。</p></li>
+    </ol>
+  </section>
+  <section id="checks">
+    <h2>实现对照与验收</h2>
+    <p>2026 年 12 月 26 日，内置浏览器通过同尺寸对照和交互验收。页面来自已构建的 React 应用，内容取自隔离演示数据。点击图片查看原尺寸。</p>
+    <figure><a href="qa/side-final.jpg"><img src="qa/side-final.jpg" alt="左为选定原稿，右为实拍。两侧均以 1487 × 1058 为基准等比例并排。" loading="lazy"></a><figcaption>左为选定原稿，右为实拍。两侧均以 1487 × 1058 为基准等比例并排。</figcaption></figure>
+    <p><a href="images/r2-1-quiet.png">设计原图</a> · <a href="qa/today-reference.jpg">同尺寸实拍</a> · <a href="qa/qa-detail.jpg">原尺寸细节对照</a> · <a href="qa/initial-side.jpg">第一轮实现对照</a> · <a href="qa/first-pass.jpg">第一轮实拍</a></p>
+    <h3>常用窗口 · 1360 × 860</h3>
+    <div class="gallery">
+      <figure><a href="qa/inbox.jpg"><img src="qa/inbox.jpg" alt="收集箱 · 保留原项目" loading="lazy"></a><figcaption>收集箱 · 保留原项目</figcaption></figure>
+      <figure><a href="qa/today.jpg"><img src="qa/today.jpg" alt="今日计划 · 继续与推迟" loading="lazy"></a><figcaption>今日计划 · 继续与推迟</figcaption></figure>
+      <figure><a href="qa/updates.jpg"><img src="qa/updates.jpg" alt="AI 更新 · 操作者、变动与已读" loading="lazy"></a><figcaption>AI 更新 · 操作者、变动与已读</figcaption></figure>
+    </div>
+    <h3>最小窗口 · 960 × 640</h3>
+    <div class="gallery">
+      <figure><a href="qa/narrow.jpg"><img src="qa/narrow.jpg" alt="保留项目树和随手记" loading="lazy"></a><figcaption>保留项目树和随手记</figcaption></figure>
+      <figure><a href="qa/narrow-detail.jpg"><img src="qa/narrow-detail.jpg" alt="收起项目栏，打开任务详情" loading="lazy"></a><figcaption>收起项目栏，打开任务详情</figcaption></figure>
+    </div>
+    <p>已检查记录、同名处理、计划排序、截止提醒、验收条件、跨窗口阅读和备份恢复。系统字体、图标和进度行圆圈位置与稿件略有差异。</p>
+    <p>Windows 开发版已编译。未手动验收原生窗口、真实输入法选字、休眠跨日与实际 AI 客户端。<a href="../../../design-qa.md">完整验收记录</a></p>
+  </section>
+</main>
+</body>
+</html>

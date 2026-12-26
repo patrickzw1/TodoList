@@ -1,5 +1,31 @@
 # TodoList Design QA
 
+## 每日任务台 · 2026-12-26 · v0.2.26 开发版
+
+**结论**　收集箱、今日计划和 AI 更新通过内置浏览器视觉与交互验收。对照使用本轮[选稿 R2-1](docs/design/day-planning-2026-12-26/images/r2-1-quiet.png) 与 [React 页面实拍](docs/design/day-planning-2026-12-26/qa/today-reference.jpg)。11 月的工作台记录留作历史参考。
+
+### 对照条件
+
+- 主视图为今日计划，无搜索、详情和弹窗，已完成折叠。固定视口 1487 × 1058 CSS 像素，100% 缩放，原图和实拍都为 1487 × 1058。浏览器显式演示数据使用本机日期 12 月 26 日周六，项目、任务顺序、进度、到期文字、相对时间和未读数与图稿一致。没有把设计稿用作应用背景。
+- [完整并排](docs/design/day-planning-2026-12-26/qa/side-final.jpg) 左原图、右实拍，等比例显示为两幅 638 × 454。[局部原尺寸](docs/design/day-planning-2026-12-26/qa/qa-detail.jpg) 按相同坐标截取两边的左上导航、标题与前三行、底部输入控件。三个区域的起点为 (0, 0)、(461, 103)、(436, 894)。
+- 核对了 298 像素项目栏、60 像素顶栏、约 816 像素的任务列、底边留白 26 像素的 878 × 137 输入区。浅灰侧栏、白底、细分割线和红色当天截止提醒均保留。项目树显示最近任务，单列正文以标题为主，辅助行显示进度。没有需要提取的照片和插画。
+
+### 发现与复查
+
+- [首轮实现](docs/design/day-planning-2026-12-26/qa/first-pass.jpg) 和 [首轮对照](docs/design/day-planning-2026-12-26/qa/initial-side.jpg) 中，任务字距偏紧、输入区选择器靠左，项目树纵向有小幅偏移。调整文字大小、间距、底部留白和项目行位置后重拍了完整页和三个局部。最小窗口的最后一条最近任务也已可见。
+- 推迟后在全部任务和看板难以找到计划日期，已在原有日期外单独显示计划标注。离开计划的今天到期任务仍在到期组。旧任务空白日期和并发修改导致的筛选排序问题先用测试复现，改正后同一组用例通过。
+- 剩余差异属于细节。系统中文字体与原图字形、Phosphor 图标线条和截图抗锯齿有差异。禁用的前进后退按钮较浅，带进度的勾选圆圈按整行居中，比原图低约 7 像素。未发现阻碍使用或需要更换视觉方向的问题。
+
+### 交互与回归证据
+
+- 常用窗口 1360 × 860 的[今日计划](docs/design/day-planning-2026-12-26/qa/today.jpg)、[收集箱](docs/design/day-planning-2026-12-26/qa/inbox.jpg)、[AI 更新](docs/design/day-planning-2026-12-26/qa/updates.jpg)。最小窗口 960 × 640 的[完整清单](docs/design/day-planning-2026-12-26/qa/narrow.jpg)和[并排详情](docs/design/day-planning-2026-12-26/qa/narrow-detail.jpg)。小窗口打开详情收起项目栏，日期、任务控件和底部输入仍可操作。
+- 在内置浏览器分别使用空白工作区、演示工作区及多窗口。验证首个项目保留输入草稿、同名提醒、快速保存和检查原项目。`Ctrl+K` 进入随手记，`Ctrl+F` 搜索全部任务，`/` 搜索当前视图。用 14 条收集箱任务、长标题和关键词测试选中一条加入今天，页面无横向溢出。
+- 用鼠标把手和方向键移动跨项目任务，核对另一窗口和刷新后的顺序。验证继续、推迟到明天、移出计划、保留截止日、定位未通过的验收项、完成与重开。按项目读取 AI 更新、单项阅读和筛选后批量已读均保留其他未读项。复查设置、备份、连接和看板入口。最终六个预览页的控制台未发现警告或错误。
+- `npm run typecheck`、`npm run test:app`（122 项）、`npm run test:sites`（4 项）、`cargo fmt --all -- --check` 和 Rust 工作区测试（182 项）通过。临时库完成备份导出、恢复、关闭再打开及损坏引用拦截。离线 Windows 开发构建成功，配套 MCP 与打包副本哈希一致。STDIO、增强功能与多进程测试覆盖 17 个工具、四种启动身份、重试、并发及重启。构建时 MSVC 报告生成导入库及导出对象文件。
+- 范围限于内置浏览器、原生自动测试和独立 MCP 测试进程。未启动日用版、改动集成配置或访问真实任务库。未手动运行 Windows 原生窗口、真实中文输入法选字、系统休眠过夜或实际 AI 客户端联调。跨日与日期边界以固定日期测试。
+
+final result: passed
+
 ## Warm workbench · v0.2.25
 
 The active source is the [refined artwork](docs/design/workbench-layout-2026-11-30/images/02-refined.png). The [product comparison](docs/design/workbench-layout-2026-11-30/verify/index.html) pairs the archived interactive sample with the actual React entry at 1360 × 820 and 960 × 640 CSS pixels. Each PNG uses DPR 1 and the same five tasks, dates, pin, and selected task. The [focused crop](docs/design/workbench-layout-2026-11-30/verify/images/960-focused-comparison.png) shows the row controls, date track and task detail together.

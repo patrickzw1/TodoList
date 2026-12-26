@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { MAX_TASK_ACTIVITY_ITEMS, activityItemsForDetail, boundedActivity, taskAuditTimes, completionTime, formatActivityTime, taskDateLabel, taskWithUserActivity } from "../src/task-activity.ts";
 import { resolveDefaultProjectId } from "../src/task-creation.ts";
 import { filterTaskScope, searchTasks, tasksForView, sortTasks, parseTaskSort, taskListDate } from "../src/task-filtering.ts";
-import { applyChecklistEditorEdit, checklistEditorEdit } from "../src/task-checklists.ts";
+import { applyChecklistEditorEdit, checklistEditorEdit, taskFieldEdits } from "../src/task-checklists.ts";
 import { calendarMonthCells, isDueDateOnOrBefore, isValidIsoDate, normalizeOptionalDueDate, shiftIsoDate, shiftIsoMonth, UNSCHEDULED_DUE_DATE } from "../src/date-utils.ts";
 import { isPresetProjectColor, normalizeProjectColor, PROJECT_COLORS, PROJECT_COLOR_PRESETS } from "../src/project-colors.ts";
 
@@ -12,9 +12,28 @@ function makeTask(activity = []) {
   return {
     id: "task-1", projectId: "project-1", title: "Task", description: "", status: "todo", priority: "medium",
     dueLabel: "今天", dueDate: "2026-09-04", tags: [], source: "手动创建", archived: false, pinned: false,
-    version: 1, subtasks: [], acceptanceCriteria: [], dependencies: [], activity,
+    version: 1, subtasks: [], acceptanceCriteria: [], dependencies: [], attachments: [], images: [], activity,
   };
 }
+
+test("task editor sends only changed fields, including explicit clears and paired date labels", () => {
+  const initial = { ...makeTask(), description: " Notes ", tags: ["one", "two"], dependencies: ["A", "B"] };
+  const draft = { ...initial, tags: "one，two", dependencies: ["A", "B"] };
+  for (const [change, expected] of [
+    [{}, {}],
+    [{ title: "  Task  ", description: "Notes", tags: "one, two，one", dependencies: ["A ", " B"] }, {}],
+    [{ title: " New " }, { title: "New" }],
+    [{ description: "  ", tags: "", dependencies: [] }, { description: "", tags: [], dependencies: [] }],
+    [{ priority: "high", status: "blocked", projectId: "p2" }, { priority: "high", status: "blocked", projectId: "p2" }],
+    [{ dueDate: "" }, { dueDate: "9999-12-31", dueLabel: "未安排" }],
+    [{ dueDate: "2026-10-01" }, { dueDate: "2026-10-01", dueLabel: "2026-10-01" }],
+    [{ tags: "a， b,a", dependencies: ["B", "A"] }, { tags: ["a", "b"], dependencies: ["B", "A"] }],
+    [{ pinned: true, version: 42, dueLabel: "stale" }, {}],
+  ]) {
+    assert.deepEqual(taskFieldEdits(initial, { ...draft, ...change }), expected, JSON.stringify(change));
+  }
+  assert.deepEqual(taskFieldEdits({ ...initial, dueDate: "9999-12-31" }, { ...draft, dueDate: "" }), {});
+});
 
 test("due-date sorting exposes the due date of completed rows alongside their completion date", () => {
   const today = new Date(2026, 10, 27, 12);
@@ -265,6 +284,32 @@ test("contextual scope narrows the current project without dropping completed du
   assert.deepEqual(filterTaskScope(projectTasks, "today", today).map(({ id }) => id), ["done"]);
   assert.deepEqual(filterTaskScope(projectTasks, "active", today).map(({ id }) => id), ["active"]);
   assert.deepEqual(filterTaskScope(projectTasks, "done", today).map(({ id }) => id), ["done"]);
+});
+
+test("search finds checklist entries, dependencies and display names within the supplied tasks", () => {
+  const release = {
+    ...makeTask(), id: "release",
+    subtasks: [{ id: "s1", title: "执行冒烟测试", completed: true }],
+    acceptanceCriteria: [{ id: "c1", title: "通过验收", completed: false }],
+    dependencies: ["部署发布清单"],
+    attachments: [{ originalName: "Release-Notes.PDF", storageKey: "private-key" }],
+    images: [{ originalName: "验收截图.PNG", storageKey: "hidden-image" }],
+  };
+  const other = { ...makeTask(), id: "other", title: "补充验收说明" };
+  const tasks = [other, release];
+  for (const [query, expected] of [
+    [" 冒烟测试 ", ["release"]],
+    ["部署发布清单", ["release"]],
+    ["notes.pdf", ["release"]],
+    ["截图.png", ["release"]],
+    ["验收", ["other", "release"]],
+    ["private-key", []],
+    ["hidden-image", []],
+    ["  ", ["other", "release"]],
+  ]) {
+    assert.deepEqual(searchTasks(tasks, [], query).map((task) => task.id), expected, query);
+  }
+  assert.deepEqual(searchTasks([other], [], "冒烟测试"), []);
 });
 
 test("search filters only the supplied view and matches task and project details", () => {

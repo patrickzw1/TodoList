@@ -48,6 +48,12 @@ sort is manual (shared task slots), relevance (default for a query), due_date as
 
 get_task sections are core, description, checklists, subtasks, acceptanceCriteria, dependencies, tags, files (or attachments/images). fields use persisted camelCase names; id/version always remain. Activity is rejected here. Multiple known IDs return tasks plus missingIds. Selected description defaults4000/max16000 Unicode characters, description_start zero-based; descriptionRange returns end/total/nextStart. An unconstrained single-task full read remains compatible and should be requested only when needed.
 
+## Daily plan and AI updates
+
+The desktop stores its plan separately from `due_date`. An AI-created task without a deadline or plan appears in Inbox while it remains open and unarchived. Updating a deadline leaves its plan intact. Archiving removes the plan. The existing tool set and permissions are unchanged.
+
+The matching sidecar records metadata for each new AI task activity within the same workspace write. It keys each update by task id and activity id, using the actor selected at process startup. Replay of an idempotent request adds no second event. Status, priority, deadline, project and checklist progress can show before and after values. Free-text edits identify affected fields without retaining old descriptions. Reading an event changes workspace metadata only. Existing AI activities without metadata are displayed as read, with the information already recorded. Metadata expires with the corresponding activity or task.
+
 ## Local and atomic mutations
 
 update_task keeps whole-field replacement. description_edit supports append/prepend and exact unique replace/delete (`old`, `text`); zero/multiple overlapping matches reject. subtask_edits/criterion_edits operate on stable item_id with add/rename/set_completed/remove. Existing items require IDs; new IDs may be generated and are returned in changedItems. dependency_edits uses explicit unique old text or add, because dependencies remain plain text. Full replacement and local edits for the same field are mutually exclusive. tags_add/tags_remove, archived and project_id are explicit local fields.
