@@ -1,9 +1,11 @@
 import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 
-export function WorkbenchPopover({ label, trigger, active, alignEnd, children }: {
+export function WorkbenchPopover({ label, trigger, active, alignEnd, disabled, className, children }: {
   label: string;
   trigger: ReactNode;
   active?: boolean;
+  disabled?: boolean;
+  className?: string;
   alignEnd?: boolean;
   children: (close: () => void) => ReactNode;
 }) {
@@ -18,7 +20,10 @@ export function WorkbenchPopover({ label, trigger, active, alignEnd, children }:
   };
 
   useLayoutEffect(() => {
-    if (open) panel.current?.querySelector<HTMLElement>("button:not(:disabled), select:not(:disabled)")?.focus({ preventScroll: true });
+    if (!open) return;
+    const first = panel.current?.querySelector<HTMLElement>("[data-initial-focus]")
+      ?? panel.current?.querySelector<HTMLElement>("button:not(:disabled), select:not(:disabled)");
+    first?.focus({ preventScroll: true });
   }, [open]);
 
   useEffect(() => {
@@ -32,22 +37,22 @@ export function WorkbenchPopover({ label, trigger, active, alignEnd, children }:
 
   return (
     <div
-      className="workbench-popover"
+      className={className ? "workbench-popover " + className : "workbench-popover"}
       ref={root}
       onBlur={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
       }}
       onKeyDown={(event) => {
-        if (!open || event.key !== "Escape") return;
+        if (!open || event.key !== "Escape" || event.nativeEvent.isComposing || event.keyCode === 229) return;
         event.preventDefault();
         event.stopPropagation();
         close();
       }}
     >
-      <button type="button" ref={toggle} className={active ? "active" : ""} aria-label={label} aria-expanded={open} aria-controls={panelId}
+      <button type="button" ref={toggle} disabled={disabled} className={active ? "active" : ""} aria-label={label} aria-expanded={open} aria-controls={panelId}
         onClick={() => open ? close() : setOpen(true)}
         onKeyDown={(event) => {
-          if (event.key !== "ArrowDown") return;
+          if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
           event.preventDefault();
           setOpen(true);
         }}

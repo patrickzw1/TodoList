@@ -1,6 +1,6 @@
 [package]
 name = "todolist-desktop"
-version = "0.2.27"
+version = "0.2.28"
 description = "Local-first TodoList desktop app with optional MCP integration"
 authors = ["TodoList contributors"]
 edition = "2021"
@@ -18,7 +18,9 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 base64 = "0.22"
 dirs = "6"
+minisign-verify = "0.2"
 tempfile = "3"
+tokio = { version = "1", features = ["sync", "time"] }
 tauri = { version = "2", features = ["macos-private-api"] }
 tauri-plugin-process = "2"
 tauri-plugin-dialog = "2.7.3"

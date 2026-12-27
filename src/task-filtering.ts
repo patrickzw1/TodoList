@@ -47,14 +47,16 @@ export function taskListDate(task: Task, sort: TaskSortKey, today = new Date()) 
 
 export function sortTasks(tasks: Task[], projects: Project[], sort: TaskSort): Task[] {
   if (sort.key === "manual") return tasks;
-  const projectOrder = new Map(projects.map((project, index) => [project.id, index]));
-  return tasks.map((task, index) => ({ task, index })).sort((a, b) => {
-    if (sort.key === "project") return (projectOrder.get(a.task.projectId) ?? Infinity) - (projectOrder.get(b.task.projectId) ?? Infinity) || a.index - b.index;
-    const aTime = taskSortTime(a.task, sort.key), bTime = taskSortTime(b.task, sort.key);
-    if (!aTime || !bTime) return (aTime ? -1 : bTime ? 1 : 0) || a.index - b.index;
-    const value = sort.key === "dueDate" ? aTime.localeCompare(bTime) : Date.parse(aTime) - Date.parse(bTime);
-    return value * (sort.direction === "asc" ? 1 : -1) || a.index - b.index;
-  }).map(({ task }) => task);
+  if (sort.key === "project") {
+    const order = new Map(projects.map((project, index) => [project.id, index]));
+    return [...tasks].sort((a, b) => (order.get(a.projectId) ?? Infinity) - (order.get(b.projectId) ?? Infinity));
+  }
+  const direction = sort.direction === "asc" ? 1 : -1;
+  // Parsing once per task keeps legacy activity lookups out of the comparator.
+  return tasks.map((task) => {
+    const time = taskSortTime(task, sort.key);
+    return { task, rank: time ? direction * Date.parse(time) : Infinity };
+  }).sort((a, b) => a.rank - b.rank).map(({ task }) => task);
 }
 
 export type TaskListView =
@@ -96,8 +98,9 @@ export function visibleTasksForList(workspace: Workspace, { view, scope, today, 
 export function searchTasks(tasks: Task[], projects: Project[], searchQuery: string) {
   const query = searchQuery.trim().toLocaleLowerCase();
   if (!query) return tasks;
+  const names = new Map(projects.map((project) => [project.id, project.name]));
   return tasks.filter((task) => {
-    const projectName = projects.find((project) => project.id === task.projectId)?.name ?? "";
+    const projectName = names.get(task.projectId) ?? "";
     return [
       task.title,
       task.description,

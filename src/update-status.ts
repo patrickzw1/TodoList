@@ -16,6 +16,9 @@ export function friendlyUpdateError(error: unknown, stage: UpdateFailureStage) {
     return detail;
   }
   if (stage === "download") {
+    if (/^(已有窗口正在下载更新|更新包来源或大小不匹配|更新服务器要求稍后重试|无法初始化安全下载连接)/.test(detail)) {
+      return detail;
+    }
     if (/signature|verify|public key|minisign|验签/i.test(detail)) {
       return "更新包下载完成，但签名验证失败；未启动安装，也没有可重试的安装包。";
     }

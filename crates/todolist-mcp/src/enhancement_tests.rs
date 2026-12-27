@@ -748,6 +748,184 @@ fn changes_are_id_only_and_expire_on_restore_retention_or_unknown_writer() {
     );
 }
 #[test]
+fn selected_fields_keep_full_values_and_do_not_return_other_long_sections() {
+    let (s, _root) = setup(1);
+    attach(&s, "t0", "登录说明.txt", "sample", "selected-fields");
+    let full = good(call(&s, "get_task", json!({"task_id":"t0"})));
+    for field in TASK_FIELDS {
+        let read = good(call(
+            &s,
+            "get_task",
+            json!({"task_id":"t0","fields":[field], "description_limit":16000}),
+        ));
+        let task = &read["task"];
+        assert_eq!(task[field], full["task"][field], "{field}");
+        for key in task.as_object().unwrap().keys() {
+            assert!(
+                matches!(key.as_str(), "id" | "version" | "descriptionRange") || key == field,
+                "{field}: {key}"
+            );
+        }
+    }
+}
+
+#[test]
+fn repeated_read_reuses_snapshot_until_an_independent_save_or_restore() {
+    let (s, _root) = setup(3);
+    let a = s.workspace("list_tasks").unwrap();
+    let b = s.clone().workspace("get_task").unwrap();
+    assert!(Arc::ptr_eq(&a, &b));
+
+    let mut changed = s.store.load_workspace().unwrap().unwrap();
+    changed.tasks[1].title = "其他窗口修改".into();
+    changed.tasks[1].version += 1;
+    changed.version += 1;
+    let mut saved = s.store.save_workspace(&changed).unwrap();
+    let r = good(call(
+        &s,
+        "list_tasks",
+        json!({"filter":{"query":"其他窗口修改"}}),
+    ));
+    assert_eq!(r["tasks"][0]["id"], "t1");
+    assert_eq!(r["workspaceVersion"], saved.version);
+    assert_eq!(a.tasks[1].title, "任务1");
+    saved.tasks[1].title = "恢复后的标题".into();
+    saved.version += 1;
+    let restored = s.store.restore_workspace(&saved).unwrap();
+    let r = good(call(
+        &s,
+        "get_task",
+        json!({"task_id":"t1","fields":["title"]}),
+    ));
+    assert_eq!(r["workspaceVersion"], restored.version);
+    assert_eq!(r["task"]["title"], "恢复后的标题");
+    assert_eq!(r["task"]["version"], restored.tasks[1].version);
+}
+
+#[test]
+fn ranked_snippets_bound_long_notes_and_locate_unicode_context() {
+    let (s, _root) = setup(40);
+    s.store
+        .mutate_workspace(|mut w| {
+            for task in &mut w.tasks {
+                task.description = format!(
+                    "{}ＬＯＧ　🧩 白屏{}",
+                    "阶段🧪记录\n".repeat(600),
+                    "后续跟进".repeat(900)
+                );
+            }
+            w.tasks[39].title = "log🧩白屏".into();
+            w.tasks[0].title = "需求".repeat(300);
+            w.version += 1;
+            Ok(w)
+        })
+        .unwrap();
+    let filter = json!({"query":"log🧩白屏"});
+    let before = std::time::Instant::now();
+    let result = good(call(&s, "list_tasks", json!({"filter":filter})));
+    println!(
+        "SEARCH_DEFAULT_BYTES={} hits={} ms={}",
+        serde_json::to_vec(&result).unwrap().len(),
+        result["count"],
+        before.elapsed().as_millis()
+    );
+    assert_eq!(result["totalCount"], 40);
+    assert_eq!(result["tasks"][0]["id"], "t39");
+    assert_eq!(result["count"], 5);
+    assert_eq!(result["projection"], "snippets");
+    assert_eq!(result["tasks"][1]["id"], "t0");
+    assert!(
+        result["tasks"][1]["title"]
+            .as_str()
+            .unwrap()
+            .chars()
+            .count()
+            <= 80
+    );
+    assert!(result["tasks"][1].get("counts").is_none());
+    let m = &result["tasks"][1]["matches"][0];
+    assert_eq!(m["field"], "description");
+    assert!(m["excerpt"].as_str().unwrap().contains("ＬＯＧ　🧩 白屏"));
+    assert!(m["excerpt"].as_str().unwrap().chars().count() <= 96);
+    let start = m["start"].as_u64().unwrap();
+    let end = m["end"].as_u64().unwrap();
+    assert!(start > 3000);
+    let read = good(call(
+        &s,
+        "get_task",
+        json!({"task_id":"t0","fields":["description"],"description_start":start,"description_limit":end-start}),
+    ));
+    assert_eq!(read["task"]["description"], m["excerpt"]);
+    assert_eq!(read["task"].as_object().unwrap().len(), 4);
+    let next = good(call(
+        &s,
+        "list_tasks",
+        json!({"filter":filter,"cursor":result["nextCursor"]}),
+    ));
+    assert_eq!(next["tasks"][0]["id"], "t4");
+    assert!(bad(call(
+        &s,
+        "list_tasks",
+        json!({"filter":filter,"cursor":result["nextCursor"],"projection":"compact"})
+    ))
+    .contains("cursor"));
+    let explicit = good(call(
+        &s,
+        "list_tasks",
+        json!({"filter":filter,"projection":"compact","limit":15}),
+    ));
+    assert_eq!(explicit["count"], 15);
+    assert!(explicit["tasks"][0].get("counts").is_some());
+    assert!(
+        serde_json::to_vec(&result).unwrap().len() * 2
+            < serde_json::to_vec(&explicit).unwrap().len()
+    );
+}
+
+#[test]
+fn ranked_search_combines_terms_across_fields_without_changing_phrase_search() {
+    let (s, _root) = setup(3);
+    s.store
+        .mutate_workspace(|mut w| {
+            w.tasks[0].title = "登录流程".into();
+            w.tasks[0].description = "安卓冷启动后白屏".into();
+            w.tasks[1].title = "登录流程".into();
+            w.tasks[2].description = "白屏出现在登录之后".into();
+            w.version += 1;
+            Ok(w)
+        })
+        .unwrap();
+    let filter = json!({"query":"登录 白屏", "match_mode":"all_terms"});
+    let r = good(call(&s, "list_tasks", json!({"filter":filter})));
+    assert_eq!(r["totalCount"], 2);
+    assert_eq!(r["tasks"][0]["id"], "t0");
+    assert_eq!(r["tasks"][0]["matches"][1]["field"], "description");
+    assert_eq!(r["tasks"][1]["matches"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        good(call(
+            &s,
+            "list_tasks",
+            json!({"filter":{"query":"登录 白屏"}})
+        ))["count"],
+        0
+    );
+    assert_eq!(
+        good(call(
+            &s,
+            "list_tasks",
+            json!({"filter":{"query":"登录 白屏","match_mode":"all_terms","fields":["description"]}})
+        ))["totalCount"],
+        1
+    );
+    assert!(bad(call(
+        &s,
+        "list_tasks",
+        json!({"filter":{"query":"一 二 三 四 五","match_mode":"all_terms"}})
+    ))
+    .contains("4"));
+}
+
+#[test]
 fn synthetic_response_byte_comparison() {
     let (s, _root) = setup(60);
     let full50 = good(call(

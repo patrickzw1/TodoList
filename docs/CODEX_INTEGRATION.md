@@ -64,7 +64,7 @@ For an older developer machine whose global `todolist` still points into this re
 
 The [MCP API contract](MCP_API.md) is the reference for all17 tools, field/section projections, exact/contains/bounded fuzzy search, archive/date filters, statistics, atomic batches, description/checklist edits, file content, and incremental cursors.
 
-list_tasks now defaults to15 compact summaries. Consumers expecting the old fields must explicitly pass projection=full. Writes default to ID/version; response=full opts in. A single get_task remains full by default; sections/fields or known task_ids avoid unnecessary bodies. get_task_activity remains a separate explicit history read (newest-first10/max50, task-version cursor, newest100 retained).
+`list_tasks` defaults to 15 compact summaries for browsing. With `filter.query` it returns five ranked snippets per page. Use `filter.match_mode="all_terms"` to combine up to four words. To expand a description hit, request `get_task` with `fields=["description"]`, `description_start` from the hit and a small `description_limit`. Explicit `projection="compact"` includes counts and dates. `projection="full"` retains the older task fields. Writes default to ID/version; response=full opts in. A single get_task remains full by default; sections/fields or known task_ids avoid unnecessary bodies. get_task_activity remains a separate explicit history read (newest-first10/max50, task-version cursor, newest100 retained).
 
 Use filter.archived=archived and projection=ids before reordering an archived group. Old include_archived=true remains compatible but includes both archive states. Cursors bind revision, filter, order and projection and must restart after a conflict.
 

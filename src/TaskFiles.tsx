@@ -7,12 +7,13 @@ import {
 import { ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { ManagedFile } from "./types";
+import { imageExtensions, importBrowserFile } from "./file-input";
 import { useAutoHideScrollbar } from "./use-auto-hide-scrollbar";
 
 type FileCollection = "attachments" | "images";
 
 const ATTACHMENT_PREVIEW_COUNT = 3;
-const imageFilters = [{ name: "图片", extensions: ["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"] }];
+const imageFilters = [{ name: "图片", extensions: imageExtensions }];
 
 function readableBytes(size: number) {
   if (size < 1024) return `${size} B`;
@@ -23,26 +24,6 @@ function readableBytes(size: number) {
 function fileNameParts(name: string) {
   const dot = name.lastIndexOf(".");
   return dot > 0 && dot < name.length - 1 ? { stem: name.slice(0, dot), extension: name.slice(dot) } : { stem: name, extension: "" };
-}
-
-function browserFile(file: globalThis.File, data: string): ManagedFile {
-  return {
-    id: crypto.randomUUID(),
-    originalName: file.name,
-    mediaType: file.type || "application/octet-stream",
-    size: file.size,
-    storageKey: data,
-    addedAt: new Date().toISOString(),
-  };
-}
-
-function readBrowserFile(file: globalThis.File) {
-  return new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(reader.error ?? new Error("读取文件失败"));
-    reader.onload = () => resolve(String(reader.result));
-    reader.readAsDataURL(file);
-  });
 }
 
 function useManagedImage(file: ManagedFile | null) {
@@ -186,7 +167,7 @@ export function TaskFileSections({ taskId, attachments, images, onAdd, onRemove 
     try {
       for (const file of files) {
         if (kind === "images" && !file.type.startsWith("image/")) throw new Error(`${file.name} 不是图片`);
-        onAdd(kind, browserFile(file, await readBrowserFile(file)));
+        onAdd(kind, await importBrowserFile(file));
       }
     } catch (reason) {
       setMessage({ kind, text: `导入失败：${reason instanceof Error ? reason.message : String(reason)}` });

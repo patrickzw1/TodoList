@@ -52,9 +52,10 @@ const mutationActions = new Set([...creationActions, ...harmlessLegacyActions, .
 
 export function taskAuditTimes(task: Pick<Task, "createdAt" | "updatedAt" | "activity">) {
   const valid = (value?: string | null) => value && isCompletionTimestamp(value) ? value : null;
-  const creation = task.activity.find((item) => creationActions.has(item.action) && valid(item.at));
+  const createdAt = task.createdAt !== undefined ? valid(task.createdAt)
+    : task.activity.find((item) => creationActions.has(item.action) && valid(item.at))?.at ?? null;
   const latest = task.activity.at(-1);
-  return { createdAt: task.createdAt !== undefined ? valid(task.createdAt) : creation?.at ?? null,
+  return { createdAt,
     updatedAt: task.updatedAt !== undefined ? valid(task.updatedAt) : (latest && mutationActions.has(latest.action) ? valid(latest.at) : null) };
 }
 

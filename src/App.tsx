@@ -25,7 +25,7 @@ import { useAutoHideScrollbar } from "./use-auto-hide-scrollbar";
 import { aiUpdates, captureIdea, dayOffset, inboxTasks, scheduleTask } from "./daily-planning";
 import { DailyPanel } from "./DailyPanel";
 import { DailySidebar, isDailyView, type View } from "./DailySidebar";
-import { QuickCapture } from "./QuickCapture";
+import { QuickCapture, type CaptureHandle } from "./QuickCapture";
 import { WorkbenchPopover } from "./WorkbenchPopover";
 import { validateTaskCompletion } from "./task-validation";
 import { checklistEditsOnLatest, type TaskEditorPatch } from "./task-checklists";
@@ -155,6 +155,16 @@ function ListView({ projects, tasks, planLabels, projectView, selectedTaskId, se
   const showProject = !projectView && sort.key !== "project";
   useEffect(() => { if (selectAll.current) selectAll.current.indeterminate = selectedVisible > 0 && !allSelected; }, [allSelected, selectedVisible]);
 
+  const projectById = useMemo(() => new Map(projects.map((item) => [item.id, item])), [projects]);
+  const groupedTasks = useMemo(() => {
+    const groups = new Map<string, Task[]>();
+    if (sort.key === "project") for (const task of tasks) {
+      const group = groups.get(task.projectId);
+      if (group) group.push(task);
+      else groups.set(task.projectId, [task]);
+    }
+    return groups;
+  }, [sort.key, tasks]);
   const projectOrder = useMemo(() => {
     const order = new Map<string, string[]>();
     if (sort.key === "manual") {
@@ -183,14 +193,14 @@ function ListView({ projects, tasks, planLabels, projectView, selectedTaskId, se
         <span className="date-column-label">{sort.key === "manual" || sort.key === "project" ? "日期" : taskSortLabels[sort.key]}</span>
       </div>
       {(sort.key === "project" ? projects : [null]).map((project) => {
-        const projectTasks = project ? tasks.filter((task) => task.projectId === project.id) : tasks;
+        const projectTasks = project ? groupedTasks.get(project.id) ?? [] : tasks;
         if (!projectTasks.length) return null;
         return (
           <section className="task-group" key={project?.id ?? "all"}>
             {project && <h2><i className="project-color-dot" style={{ backgroundColor: project.color }} />{project.name}<span>{projectTasks.length}</span></h2>}
             <div className="task-table">
               {projectTasks.map((task) => (
-                <TaskRow key={task.id} planLabel={planLabels.get(task.id)} sort={sort} task={task} project={projects.find((item) => item.id === task.projectId)!} showProject={showProject} selected={selectedTaskId === task.id} multiSelected={selectedTaskIds.has(task.id)} dragging={dragPreview?.taskId === task.id} dropPosition={dropIndicator?.taskId === task.id ? dropIndicator.position : null} onSelect={(opener) => onSelect(task.id, opener)} onToggle={() => onToggle(task.id)} onTogglePin={() => onTogglePin(task.id)} onMultiSelect={() => onMultiSelect(task.id)} onColorMark={(color) => onColorMark(task.id, color)} reorderHandle={sort.key === "manual" ? reorderHandle(task) : null} />
+                <TaskRow key={task.id} planLabel={planLabels.get(task.id)} sort={sort} task={task} project={project ?? projectById.get(task.projectId)!} showProject={showProject} selected={selectedTaskId === task.id} multiSelected={selectedTaskIds.has(task.id)} dragging={dragPreview?.taskId === task.id} dropPosition={dropIndicator?.taskId === task.id ? dropIndicator.position : null} onSelect={(opener) => onSelect(task.id, opener)} onToggle={() => onToggle(task.id)} onTogglePin={() => onTogglePin(task.id)} onMultiSelect={() => onMultiSelect(task.id)} onColorMark={(color) => onColorMark(task.id, color)} reorderHandle={sort.key === "manual" ? reorderHandle(task) : null} />
               ))}
             </div>
           </section>
@@ -217,6 +227,7 @@ function BoardColumn({ status, projects, planLabels, tasks, selectedTaskId, isDr
   onPointerEnd: (event: ReactPointerEvent<HTMLDivElement>, cancelled?: boolean) => void;
 }) {
   const scrollbar = useAutoHideScrollbar<HTMLDivElement>();
+  const projectById = useMemo(() => new Map(projects.map((item) => [item.id, item])), [projects]);
   const statusTasks = tasks.filter((task) => task.status === status);
 
   return (
@@ -225,7 +236,7 @@ function BoardColumn({ status, projects, planLabels, tasks, selectedTaskId, isDr
       <div className="board-column-scroll auto-hide-scrollbar" role="region" aria-label={`${statusLabel[status]}任务`} tabIndex={0} {...scrollbar}>
         {!statusTasks.length && <p className="board-empty">暂无任务</p>}
         {statusTasks.map((task) => {
-          const project = projects.find((item) => item.id === task.projectId)!;
+          const project = projectById.get(task.projectId)!;
           return (
             <div className={`board-card ${selectedTaskId === task.id ? "selected" : ""} ${draggingTaskId === task.id ? "is-dragging" : ""}`} role="button" aria-expanded={selectedTaskId === task.id} tabIndex={0} key={task.id} onPointerDown={(event) => onPointerDown(event, task, project)} onPointerMove={onPointerMove} onPointerUp={(event) => onPointerEnd(event)} onPointerCancel={(event) => onPointerEnd(event, true)} onClick={(event) => onSelect(task.id, event.currentTarget)} onKeyDown={(event) => { if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); onSelect(task.id, event.currentTarget); } }}>
               <span className="board-card-title"><StatusButton task={task} onToggle={() => onToggle(task.id)} /><span className="board-card-text" title={task.title}>{task.title}</span></span>
@@ -414,13 +425,13 @@ function TaskDetail({ task, project, tasks, planned, today, onSchedule, expanded
         <h3>描述</h3>
         {task.description ? <TaskDescription key={task.id} text={task.description} /> : <p className="empty-detail">暂无描述</p>}
       </section>
+      <TaskFileSections taskId={task.id} attachments={task.attachments} images={task.images} onAdd={onAddFile} onRemove={onRemoveFile} />
       <section className="detail-section">
         <h3>子任务 <span>{completedSubtasks}/{task.subtasks.length}</span></h3>
         {task.subtasks.length ? task.subtasks.map((subtask) => (
           <label className={`check-line ${subtask.completed ? "is-completed" : ""}`} key={subtask.id}><input type="checkbox" checked={subtask.completed} onChange={() => onSubtask(subtask.id)} /><span>{subtask.title}</span></label>
         )) : <p className="empty-detail">暂无子任务</p>}
       </section>
-      <TaskFileSections taskId={task.id} attachments={task.attachments} images={task.images} onAdd={onAddFile} onRemove={onRemoveFile} />
       <section className="detail-section acceptance">
         <h3>验收标准</h3>
         {task.acceptanceCriteria.length ? task.acceptanceCriteria.map((criterion) => <label className={`check-line ${criterion.completed ? "is-completed" : ""}`} key={criterion.id}><input type="checkbox" checked={criterion.completed} onChange={() => onAcceptanceCriterion(criterion.id)} /><span>{criterion.title}</span></label>) : <p className="empty-detail">尚未设置验收标准</p>}
@@ -587,7 +598,7 @@ function StorageDiagnostics({ workspace, ready, storageMessage, readTrace }: { w
 }
 
 function MainApp() {
-  const { workspace, ready, loaded, commit, refresh, storageState, storageMessage, readTrace } = useWorkspace(true);
+  const { workspace, ready, loaded, commit, saveCapture, refresh, storageState, storageMessage, readTrace } = useWorkspace(true);
   const softwareUpdate = useSoftwareUpdate();
   const currentDate = useCurrentDate();
   const today = localIsoDate(currentDate);
@@ -602,7 +613,7 @@ function MainApp() {
   }, [planNotice, storageState]);
   const [showSearch, setShowSearch] = useState(false);
   const [filterProject, setFilterProject] = useState("");
-  const quickInput = useRef<HTMLInputElement>(null);
+  const quickInput = useRef<CaptureHandle>(null);
   const inbox = useMemo(() => inboxTasks(workspace), [workspace]);
   const updates = useMemo(() => view.kind === "updates" ? aiUpdates(workspace) : [], [workspace, view.kind]);
   const unread = useMemo(() => workspace.aiUpdates?.filter((row) => row.unread).length ?? 0, [workspace.aiUpdates]);
@@ -697,17 +708,16 @@ function MainApp() {
   }, [view, taskScope, today, searchQuery]);
   const visibleTasks = useMemo(() => listFilter ? visibleTasksForList(workspace, listFilter) : [], [workspace, listFilter]);
   const sortedTasks = useMemo(() => sortTasks(visibleTasks, workspace.projects, taskSort), [visibleTasks, workspace.projects, taskSort]);
-  const visibleTaskKey = visibleTasks.map((task) => task.id).join("\u0000");
   useEffect(() => {
     const visibleIds = visibleTasks.map((task) => task.id);
-    setSelectedTaskIds((current) => reconcileSelectedTaskIds(current, visibleIds));
+    setSelectedTaskIds((current) => current.size ? reconcileSelectedTaskIds(current, visibleIds) : current);
     setPendingDeletion((pending) => {
       if (pending?.kind !== "batch") return pending;
       const taskIds = [...reconcileSelectedTaskIds(pending.taskIds, visibleIds)];
       if (taskIds.length === pending.taskIds.length) return pending;
       return taskIds.length ? { kind: "batch", taskIds } : null;
     });
-  }, [visibleTaskKey]);
+  }, [visibleTasks]);
 
   const reorderVisibleTasks = (projectId: string, archived: boolean, visibleTaskIds: string[], orderedTaskIds: string[]) => {
     if (taskSort.key !== "manual" || !listFilter) return;
@@ -947,11 +957,11 @@ function MainApp() {
     setPlanNotice({ taskId, date });
   };
   const beginProject = () => { setCreateTaskAfterProject(false); setShowCreateProject(true); };
-  const focusCapture = () => {
+  const focusCapture = (projectId?: string) => {
     if (window.matchMedia("(max-width: 720px)").matches) setCollapsed(true);
     if (!showWorkspace || view.kind === "archived" || (!daily && display === "board")) selectView({ kind: "inbox" });
     else clearSelectedTask();
-    window.requestAnimationFrame(() => quickInput.current?.focus());
+    window.requestAnimationFrame(() => quickInput.current?.focus(projectId));
   };
   const focusSearch = (global: boolean) => {
     if (global || !showWorkspace) selectView({ kind: "all" });
@@ -1023,9 +1033,10 @@ function MainApp() {
       onPointerDownCapture={recordOutsidePress} onPointerMoveCapture={trackOutsidePress} onPointerUpCapture={trackOutsidePress}
       onPointerCancelCapture={(event) => { if (outsidePress.current?.pointerId === event.pointerId) outsidePress.current = null; }}>
       <DailySidebar workspace={workspace} view={view} today={today} selectedId={selectedTaskId}
-        inboxCount={inbox.length} unread={unread} hasUpdate={softwareUpdate.phase === "available" || integrationUpdate}
+        inboxCount={inbox.length} unread={unread} softwareUpdate={softwareUpdate}
         onView={selectView} onSelect={selectTask} onCreateProject={beginProject} onEditProject={setEditingProjectId}
-        onCollapse={() => setCollapsed(true)} onBack={travel(-1)} onForward={travel(1)} onSearch={() => focusSearch(true)} onCapture={focusCapture} />
+        onDeleteProject={(projectId) => setPendingDeletion({ kind: "project", projectId })} onProjectCapture={focusCapture}
+        onCollapse={() => setCollapsed(true)} onBack={travel(-1)} onForward={travel(1)} onSearch={() => focusSearch(true)} onCapture={() => focusCapture()} />
       <div className={`workbench-layout ${detailVisible ? "has-detail" : ""} ${listHidden ? "detail-expanded" : ""}`}>
         <main className="workspace-panel" inert={listHidden}>
           {!ready && <div className="loading-bar" />}
@@ -1078,7 +1089,7 @@ function MainApp() {
             <div className="day-scroll auto-hide-scrollbar" role="region" aria-label={currentTitle} tabIndex={0} {...workspaceScrollbar}>
               <DailyPanel key={view.kind} view={view} date={currentDate} workspace={workspace} inbox={inbox} updates={updates}
                 projectId={projectFilter} query={searchQuery} selectedId={selectedTaskId} commit={commit} onSelect={selectTask}
-                onToggle={toggleTask} onSchedule={schedule} onCapture={focusCapture} onCreateProject={beginProject}
+                onToggle={toggleTask} onSchedule={schedule} onCapture={() => focusCapture()} onCreateProject={beginProject}
                 onInbox={() => selectView({ kind: "inbox" })} onIntegration={() => selectView({ kind: "integration" })} />
             </div>
           </> : showWorkspace ? <>
@@ -1131,8 +1142,8 @@ function MainApp() {
             <button aria-label="关闭计划提示" onClick={() => setPlanNotice(null)}><X /></button>
           </div>}
           <div className="capture-slot" hidden={!showWorkspace || view.kind === "archived" || (!daily && display === "board")}>
-            <QuickCapture workspace={workspace} activeProject={viewProject?.id} today={today} inputRef={quickInput}
-              storageState={storageState} commit={commit} onCreateProject={beginProject} onOpen={selectTask} />
+            <QuickCapture workspace={workspace} activeProject={viewProject?.id ?? (projectFilter || undefined)} today={today} inputRef={quickInput}
+              saveCapture={saveCapture} onCreateProject={beginProject} onOpen={selectTask} />
           </div>
           {(storageState === "error" || storageState === "merged") && <footer className="workspace-footer">
             <span className={`local-state ${storageState}`} role="status">{storageMessage}</span>

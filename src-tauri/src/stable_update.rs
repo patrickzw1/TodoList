@@ -168,10 +168,9 @@ struct StableRelease {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct StableUpdateMetadata {
     rid: ResourceId,
-    current_version: String,
     version: String,
-    body: Option<String>,
-    raw_json: serde_json::Value,
+    size: u64,
+    resume_bytes: u64,
 }
 
 fn remaining_timeout(started: Instant) -> Result<Duration, String> {
@@ -428,7 +427,7 @@ fn validate_update(
     version: &str,
     download_url: &Url,
     signature: &str,
-) -> Result<(), String> {
+) -> Result<u64, String> {
     if version != release.version.to_string() {
         return Err(format!(
             "版本检查失败：最高正式版本 {} 的更新清单版本不匹配。",
@@ -441,18 +440,21 @@ fn validate_update(
             release.version
         ));
     }
-    let owned_package = release.assets.iter().any(|asset| {
-        asset.name != "latest.json"
-            && !asset.name.ends_with(".sig")
-            && asset_url(release, asset).is_ok_and(|url| url == *download_url)
-    });
-    if !owned_package {
-        return Err(format!(
-            "版本检查失败：最高正式版本 {} 的更新包缺失或来源不匹配。",
-            release.version
-        ));
-    }
-    Ok(())
+    release
+        .assets
+        .iter()
+        .find(|asset| {
+            asset.name != "latest.json"
+                && !asset.name.ends_with(".sig")
+                && asset_url(release, asset).is_ok_and(|url| url == *download_url)
+        })
+        .map(|asset| asset.size)
+        .ok_or_else(|| {
+            format!(
+                "版本检查失败：最高正式版本 {} 的更新包缺失或来源不匹配。",
+                release.version
+            )
+        })
 }
 
 fn require_production_channel(production: bool, identifier: &str) -> Result<(), String> {
@@ -477,6 +479,9 @@ pub(crate) async fn check_stable_update<R: Runtime>(
 ) -> Result<StableUpdateCheck, String> {
     // Reject development and acceptance builds before creating a client or making any request.
     require_production_channel(cfg!(feature = "production"), &webview.config().identifier)?;
+    if webview.label() != "main" {
+        return Err("请在主窗口检查更新。".into());
+    }
     let path = webview
         .path()
         .app_local_data_dir()
@@ -564,20 +569,23 @@ async fn perform_update_check<R: Runtime>(
         .map_err(|_| format!("版本检查失败：最高正式版本 {} 的更新清单无法读取或当前平台更新资源缺失，请稍后重试。", release.version))?
         .ok_or_else(|| format!("版本检查失败：最高正式版本 {} 的更新清单版本不匹配，不能确认最新版本。", release.version))?;
     // Validate the metadata actually consumed by Tauri, including after redirects or a changed manifest.
-    validate_update(
+    let size = validate_update(
         &release,
         &update.version,
         &update.download_url,
         &update.signature,
     )?;
+    let root = webview
+        .path()
+        .app_local_data_dir()
+        .map_err(|_| "版本检查失败：无法定位更新目录。")?;
+    let checked =
+        crate::update_download::CheckedUpdate::new(update, release.version.clone(), root, size);
     let metadata = StableUpdateMetadata {
-        current_version: update.current_version.clone(),
-        version: update.version.clone(),
-        body: update.body.clone(),
-        raw_json: update.raw_json.clone(),
-        // Reuse the plugin resource type; download still verifies the configured Minisign key
-        // and installation still retains its existing installer hooks and explicit user action.
-        rid: webview.resources_table().add(update),
+        version: release.version.to_string(),
+        size,
+        resume_bytes: checked.resume_bytes(),
+        rid: webview.resources_table().add(checked),
     };
     Ok(Some(metadata))
 }

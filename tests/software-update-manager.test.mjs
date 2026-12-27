@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { runInNewContext } from "node:vm";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import ts from "typescript";
+import * as planning from "../src/daily-planning.ts";
+import * as dates from "../src/date-utils.ts";
 import { createSoftwareUpdateManager, UPDATE_CHECK_INTERVAL_MS } from "../src/software-update-manager.ts";
 
 function fakeUpdate(version) {
@@ -26,6 +34,32 @@ function checkResult(update, now = Date.now(), failure = null) {
     lastResult: failure ? "error" : update ? "available" : "latest", message: failure,
   } };
 }
+
+test("Settings only advertises a currently available application update", () => {
+  const source = ts.transpileModule(readFileSync(new URL("../src/DailySidebar.tsx", import.meta.url), "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+  });
+  const require = createRequire(import.meta.url);
+  const exports = {};
+  const modules = {
+    "./daily-planning": planning, "./date-utils": dates,
+    // The browser build supplies the SVGs. No icon code participates in badge visibility.
+    "@phosphor-icons/react": new Proxy({}, { get: () => "svg" }),
+  };
+  runInNewContext(source.outputText, { exports, require: (id) => modules[id] ?? require(id) });
+  for (const [phase, availableVersion, expected] of [
+    ["idle", null, false], ["latest", null, false], ["checking", "0.2.28", false],
+    ["available", null, false], ["available", "0.2.27", false], ["available", "0.2.28", true],
+    ["downloading", "0.2.28", false], ["installing", "0.2.28", false], ["error", null, false],
+  ]) {
+    const html = renderToStaticMarkup(createElement(exports.DailySidebar, {
+      workspace: { projects: [], tasks: [] }, view: { kind: "inbox" }, inboxCount: 0, unread: 4,
+      softwareUpdate: { phase, availableVersion, currentVersion: "0.2.27", lastCheckResult: "available" },
+    }));
+    assert.match(html, /设置/);
+    assert.equal(html.includes("可更新"), expected, phase + " " + availableVersion);
+  }
+});
 
 test("browser preview reports the build version without accessing the desktop update source", async () => {
   let checks = 0;
@@ -175,6 +209,96 @@ test("highest release resource failures remain errors and six-hour throttling st
   clock += UPDATE_CHECK_INTERVAL_MS;
   await manager.checkIfStale();
   assert.equal(checks, 2);
+});
+
+test("interrupted downloads resume without another check or counting the saved bytes twice", async () => {
+  const update = fakeUpdate("0.2.28");
+  const attempts = [];
+  let checks = 0;
+  let relaunches = 0;
+  const manager = createSoftwareUpdateManager({
+    desktop: true, buildVersion: "0.2.27",
+    check: async () => { checks++; return checkResult(update); },
+    relaunch: async () => { relaunches++; },
+  });
+  update.download = async (event) => {
+    attempts.push(event);
+    if (attempts.length === 1) {
+      event({ event: "Started", data: { contentLength: 100, resumedBytes: 0 } });
+      event({ event: "Progress", data: { chunkLength: 40 } });
+      event({ event: "Retrying", data: { attempt: 1, resumedBytes: 40 } });
+      assert.match(manager.getSnapshot().message, /重连/);
+      event({ event: "Started", data: { contentLength: 100, resumedBytes: 40 } });
+      assert.equal(manager.getSnapshot().progress, 40);
+      throw { kind: "interrupted", downloaded: 40, total: 100 };
+    }
+    event({ event: "Started", data: { contentLength: 100, resumedBytes: 40 } });
+    attempts[0]({ event: "Finished" });
+    assert.equal(manager.getSnapshot().progress, 40);
+    event({ event: "Progress", data: { chunkLength: 20 } });
+    assert.equal(manager.getSnapshot().progress, 60);
+    event({ event: "Started", data: { contentLength: 100, resumedBytes: 0, restarted: true } });
+    assert.equal(manager.getSnapshot().progress, 0);
+    assert.match(manager.getSnapshot().message, /重新下载/);
+    event({ event: "Finished" });
+  };
+  await manager.initialize();
+  assert.equal(await manager.downloadAndInstall(), false);
+  assert.equal(manager.getSnapshot().phase, "paused");
+  assert.equal(manager.getSnapshot().progress, 40);
+  assert.equal(manager.getSnapshot().availableVersion, "0.2.28");
+  assert.equal(update.calls.install, 0);
+  assert.equal(relaunches, 0);
+  assert.equal(await manager.downloadAndInstall(), true);
+  assert.equal(checks, 1);
+  assert.equal(attempts.length, 2);
+  assert.equal(update.calls.install, 1);
+  assert.equal(relaunches, 1);
+  await manager.dispose();
+});
+
+test("a rechecked download restores saved progress and a disposed window never starts installation", async () => {
+  const update = fakeUpdate("0.2.28");
+  update.resumeBytes = 25;
+  update.size = 100;
+  let finish;
+  update.download = () => new Promise((resolve) => { finish = resolve; });
+  const manager = createSoftwareUpdateManager({
+    desktop: true, buildVersion: "0.2.27", check: async () => checkResult(update),
+  });
+  await manager.initialize();
+  assert.equal(manager.getSnapshot().phase, "paused");
+  assert.equal(manager.getSnapshot().progress, 25);
+  assert.equal(update.calls.install, 0);
+  const pending = manager.downloadAndInstall();
+  assert.equal(await manager.downloadAndInstall(), false);
+  await manager.dispose();
+  finish();
+  assert.equal(await pending, false);
+  assert.equal(update.calls.install, 0);
+  assert.equal(update.calls.close, 1);
+});
+
+test("cached bytes require verification before install, and zero-byte outages stay retryable", async () => {
+  for (const [received, progress] of [[0, null], [1, 0], [999, 99], [1000, 100]]) {
+    const update = fakeUpdate("0.2.28");
+    update.size = 1000;
+    update.resumeBytes = received;
+    update.download = async () => {
+      if (received === 1000) throw new Error("signature verification failed");
+      throw { kind: "interrupted", total: 1000, downloaded: received };
+    };
+    const manager = createSoftwareUpdateManager({
+      desktop: true, buildVersion: "0.2.27", check: async () => checkResult(update),
+    });
+    await manager.initialize();
+    assert.equal(manager.getSnapshot().progress, progress, String(received));
+    assert.equal(await manager.downloadAndInstall(), false);
+    assert.equal(update.calls.install, 0);
+    assert.equal(manager.getSnapshot().phase, received === 1000 ? "error" : "paused");
+    assert.equal(manager.getSnapshot().progress, received === 1000 ? null : progress);
+    await manager.dispose();
+  }
 });
 
 test("Tauri download signature rejection never invokes installation or relaunch", async () => {

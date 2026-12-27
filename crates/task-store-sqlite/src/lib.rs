@@ -564,6 +564,47 @@ impl SqliteTaskStore {
             .transpose()
     }
 
+    /// Copy selected originals without holding the SQLite write lock. Only the
+    /// final save makes the new task and all its file references visible.
+    pub fn save_workspace_with_files(
+        &self,
+        mut workspace: Workspace,
+        task_id: &str,
+        sources: &[PathBuf],
+    ) -> Result<Workspace, String> {
+        let root = self.managed_files_root();
+        let mut staged = Vec::new();
+        let result = (|| {
+            let task = workspace
+                .tasks
+                .iter_mut()
+                .find(|task| task.id == task_id)
+                .ok_or_else(|| "The capture target no longer exists".to_string())?;
+            for source in sources {
+                let image = managed_files::media_type(source).starts_with("image/");
+                let kind = if image { "image" } else { "attachment" };
+                let file = managed_files::import_into_root(&root, source, kind)?;
+                staged.push(file.clone());
+                if image {
+                    task.images.push(file);
+                } else {
+                    task.attachments.push(file);
+                }
+            }
+            self.save_workspace(&workspace)
+        })();
+        result.map_err(|mut error| {
+            for file in &staged {
+                if let Err(cleanup) = self.remove_import_if_unreferenced(file) {
+                    error.push_str(&format!(
+                        "; could not clean up the failed import: {cleanup}"
+                    ));
+                }
+            }
+            error
+        })
+    }
+
     pub fn save_workspace(&self, workspace: &Workspace) -> Result<Workspace, String> {
         let mut bounded_workspace = workspace.clone();
         bounded_workspace.trim_activity();

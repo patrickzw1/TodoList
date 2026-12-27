@@ -4,7 +4,7 @@ import { test } from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
 import { boundedActivity, taskAuditTimes, completionTime, taskWithUserActivity } from "../src/task-activity.ts";
-import { aiUpdates, markUpdatesRead, reconcileDailyState, scheduleTask } from "../src/daily-planning.ts";
+import { aiUpdates, captureIdea, markUpdatesRead, reconcileDailyState, scheduleTask } from "../src/daily-planning.ts";
 import { validateWorkspaceCompletion } from "../src/task-validation.ts";
 import { importedWorkspaceForSave } from "../src/workspace-backup.ts";
 import { checklistEditorEdit, checklistEditsOnLatest, taskFieldEdits } from "../src/task-checklists.ts";
@@ -23,6 +23,7 @@ function fixture(version = 10) {
 function driver({ desktop = true, desktopHostWithoutBridge = false, cacheFails = false, readFails = false, loadFails = false, loadPending = false, versionFails = false, versionPending = false, beforeSave, initialDatabase, initialCache, search = "" } = {}) {
   let database = initialDatabase === undefined ? fixture(11) : initialDatabase;
   let versionOverride = null;
+  const storageWrites = [], saves = [];
   let cached = initialCache === undefined ? fixture() : initialCache;
   let slot = 0, first = true;
   const states = [], effects = [], listeners = new Map(), timers = [], timeouts = [], calls = [], diagnostics = [];
@@ -40,7 +41,11 @@ function driver({ desktop = true, desktopHostWithoutBridge = false, cacheFails =
     ...(desktop ? { __TAURI_INTERNALS__: {} } : {}),
     localStorage: {
       getItem() { if (readFails) throw new Error("SecurityError"); return cached === null ? null : JSON.stringify(cached); },
-      setItem(key, value) { if (cacheFails) throw new Error("QuotaExceededError"); cached = JSON.parse(value); },
+      setItem(key, value) {
+        if (cacheFails) throw cacheFails === true ? new Error("QuotaExceededError") : cacheFails;
+        storageWrites.push({ key, bytes: Buffer.byteLength(value) });
+        if (key !== "todolist-workspace-version-v1") cached = JSON.parse(value);
+      },
     },
     addEventListener(name, callback) { listeners.set(name, callback); },
     removeEventListener() {},
@@ -64,6 +69,7 @@ function driver({ desktop = true, desktopHostWithoutBridge = false, cacheFails =
       if (versionPending) return new Promise(() => {});
       return versionOverride ?? database?.version ?? null;
     }
+    saves.push(structuredClone(args));
     if (beforeSave) { const hook = beforeSave; beforeSave = undefined; hook(database); }
     if (database && args.workspace.version <= database.version) throw new Error("workspace version conflict");
     database = structuredClone(args.workspace);
@@ -89,7 +95,7 @@ function driver({ desktop = true, desktopHostWithoutBridge = false, cacheFails =
   const render = () => { slot = 0; const hook = exports.useWorkspace(true); first = false; return hook; };
   render();
   return {
-    render, calls, diagnostics, get database() { return database; }, get cached() { return cached; },
+    render, calls, diagnostics, saves, storageWrites, get database() { return database; }, get cached() { return cached; },
     async flush() { for (let i = 0; i < 6; i++) await new Promise((resolve) => setImmediate(resolve)); return render(); },
     async mount() { for (const effect of effects) effect(); return this.flush(); },
     async poll() { for (const timer of timers) timer(); return this.flush(); },
@@ -210,6 +216,83 @@ test("new desktop and browser workspaces start empty while the browser demo rema
 
 const update = (patch) => (current) => ({ ...current, version: current.version + 1,
   tasks: current.tasks.map((task) => taskWithUserActivity(task, "用户操作", patch)),
+});
+
+test("desktop only announces the persisted version once, even in a large workspace", async () => {
+  const initialDatabase = fixture();
+  const base = initialDatabase.tasks[0];
+  initialDatabase.tasks = Array.from({ length: 4000 }, (_, i) => ({ ...base, id: "t-" + i, title: "Task " + i, pinned: false }));
+  const run = driver({ initialDatabase });
+  const hook = await run.mount();
+  const atMount = run.storageWrites.length;
+  hook.commit((w) => ({ ...w, version: w.version + 1,
+    tasks: [{ ...w.tasks[0], version: 2, title: "Saved" }, ...w.tasks.slice(1)] }));
+  await run.flush();
+  assert.equal(run.database.tasks[0].title, "Saved");
+  assert.deepEqual({ atMount, writes: run.storageWrites }, { atMount: 0, writes: [{ key: "todolist-workspace-version-v1", bytes: 2 }] });
+  run.database.version++;
+  await run.poll();
+  assert.equal(run.storageWrites.length, 1);
+});
+
+const note = { id: "new", title: "A note", description: "Repro", projectId: "p", date: null, at: "2026-12-27T00:00:00Z" };
+const selection = { taskId: note.id, paths: ["C:/examples/note.md"] };
+test("a capture replays file selection on conflict without persisting source paths", async () => {
+  const run = driver({ beforeSave(db) { db.version++; db.tasks[0].title = "MCP"; } });
+  const hook = await run.mount();
+  const saved = await hook.saveCapture((w) => captureIdea(w, note), selection);
+  assert.equal(saved.tasks[0].title, "MCP");
+  assert.equal(saved.tasks[1].description, "Repro");
+  assert.deepEqual(run.saves.map((save) => save.captureFiles), [selection, selection]);
+  assert.ok(run.saves.every((save) => !JSON.stringify(save.workspace).includes("C:/examples")));
+  assert.equal(run.database.tasks.length, 2);
+  assert.equal((await run.flush()).storageState, "merged");
+});
+
+test("capture waits for its managed copies before showing the task", async () => {
+  const run = driver();
+  const hook = await run.mount();
+  const submitted = hook.saveCapture((w) => captureIdea(w, note), selection);
+  assert.equal(run.render().storageState, "saving");
+  assert.equal(run.render().workspace.tasks.length, 1);
+  await submitted;
+  assert.equal((await run.flush()).workspace.tasks.length, 2);
+});
+
+test("a browser quota error explains how to retry without exposing storage internals", async () => {
+  const run = driver({ desktop: false });
+  const hook = await run.mount();
+  run.failCache(new DOMException("Failed to execute setItem for private storage key", "QuotaExceededError"));
+  assert.equal(await hook.saveCapture((w) => captureIdea(w, note)), null);
+  const after = await run.flush();
+  assert.match(after.storageMessage, /空间不足/);
+  assert.doesNotMatch(after.storageMessage, /setItem|private storage/);
+  assert.equal(after.workspace.tasks.length, 1);
+});
+
+test("a failed attachment save cannot report success or leave a phantom task", async () => {
+  const run = driver({ beforeSave() { throw new Error("selected file unavailable"); } });
+  const hook = await run.mount();
+  assert.equal(await hook.saveCapture((w) => captureIdea(w, note), selection), null);
+  const reloaded = await run.flush();
+  assert.equal(reloaded.storageState, "error");
+  assert.equal(reloaded.workspace.tasks.length, 1);
+  assert.equal(run.database.tasks.length, 1);
+  assert.equal(run.storageWrites.length, 0);
+  assert.equal((await reloaded.saveCapture((w) => captureIdea(w, note), selection)).tasks.length, 2);
+});
+
+test("a browser capture confirms the actual write and reports quota failure", async () => {
+  const run = driver({ desktop: false });
+  const hook = await run.mount();
+  run.failCache(true);
+  assert.equal(await hook.saveCapture((w) => captureIdea(w, note)), null);
+  assert.equal(run.cached.tasks.length, 1);
+  run.failCache(false);
+  const saved = await hook.saveCapture((w) => captureIdea(w, note));
+  assert.equal(saved.tasks.length, 2);
+  assert.equal(run.cached.tasks[1].description, "Repro");
+  assert.equal(await hook.saveCapture((w) => captureIdea(w, note)), null);
 });
 
 test("desktop cache quota cannot hide a loaded workspace or turn a saved database write into failure", async () => {

@@ -1,7 +1,6 @@
 import { getVersion } from "@tauri-apps/api/app";
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { Channel, invoke, isTauri, Resource } from "@tauri-apps/api/core";
 import { relaunch } from "@tauri-apps/plugin-process";
-import { Update } from "@tauri-apps/plugin-updater";
 import { ArrowClockwise, DownloadSimple, FolderOpen, Trash } from "@phosphor-icons/react";
 import { createContext, type ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -11,12 +10,15 @@ import {
   type UpdateCheckStatus,
 } from "./software-update-manager";
 
-function managedUpdate(update: Update): ManagedSoftwareUpdate {
+type CheckedUpdate = { rid: number; version: string; size: number; resumeBytes: number };
+
+function managedUpdate({ rid, version, size, resumeBytes }: CheckedUpdate): ManagedSoftwareUpdate {
+  const resource = new Resource(rid);
   return {
-    version: update.version,
-    download: (onEvent, options) => update.download((event) => onEvent(event as UpdateDownloadEvent), options),
-    install: (options) => update.install(options),
-    close: () => update.close(),
+    version, size, resumeBytes,
+    download: (onEvent) => invoke("download_stable_update", { rid, onEvent: new Channel<UpdateDownloadEvent>(onEvent) }),
+    install: () => invoke("install_stable_update", { rid }),
+    close: () => resource.close(),
   };
 }
 
@@ -28,8 +30,8 @@ function createRuntime(): SoftwareUpdateRuntime {
     ...(desktop ? {
       getCurrentVersion: getVersion,
       check: async (automatic) => {
-        const result = await invoke<{ update: ConstructorParameters<typeof Update>[0] | null; status: UpdateCheckStatus; checked: boolean }>("check_stable_update", { automatic });
-        return { ...result, update: result.update ? managedUpdate(new Update(result.update)) : null };
+        const result = await invoke<{ update: CheckedUpdate | null; status: UpdateCheckStatus; checked: boolean }>("check_stable_update", { automatic });
+        return { ...result, update: result.update ? managedUpdate(result.update) : null };
       },
       getComponentStatus: () => invoke("component_build_status"),
       getRecovery: () => invoke("update_recovery_status"),
@@ -104,6 +106,21 @@ export function SoftwareUpdateCard() {
   return <SoftwareUpdatePanel update={useSoftwareUpdate()} />;
 }
 
+function updateButtonLabel({ phase, progress }: SoftwareUpdateSnapshot) {
+  switch (phase) {
+    case "available": return "下载并重启";
+    case "paused":
+      if (progress === 100) return "验证并重启";
+      return progress === null ? "重试下载并重启" : "继续下载并重启";
+    case "checking": return "检查中……";
+    case "downloading": return progress === null ? "下载中……" : `下载 ${progress}%`;
+    case "downloaded": return "准备安装……";
+    case "installing": return "安装中……";
+    case "latest": return "再次检查";
+    default: return "检查更新";
+  }
+}
+
 export function SoftwareUpdatePanel({ update }: { update: SoftwareUpdateContextValue }) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -115,16 +132,7 @@ export function SoftwareUpdatePanel({ update }: { update: SoftwareUpdateContextV
   const checkBlocked = (update.checkBlockedUntil ?? 0) > now;
   const timeLabel = (time: number) => new Date(time).toLocaleString("zh-CN", { hour12: false });
   const busy = ["checking", "downloading", "downloaded", "installing"].includes(update.phase);
-  const actionLabel = update.phase === "available"
-    ? "下载并重启"
-    : update.phase === "checking"
-      ? "检查中……"
-      : update.phase === "downloading"
-        ? update.progress === null ? "下载中……" : `下载 ${update.progress}%`
-        : update.phase === "downloaded" ? "准备安装……"
-        : update.phase === "installing" ? "安装中……"
-        : update.phase === "latest" ? "再次检查" : "检查更新";
-
+  const canDownload = update.phase === "available" || update.phase === "paused";
   return (
     <>
       <div className="settings-card update-card">
@@ -133,16 +141,16 @@ export function SoftwareUpdatePanel({ update }: { update: SoftwareUpdateContextV
           <span>当前版本 {update.currentVersion}{update.availableVersion ? ` · 可用版本 ${update.availableVersion}` : ""} · 不允许降级安装</span>
         </div>
         <button
-          disabled={!update.desktop || busy || (update.phase !== "available" && checkBlocked)}
-          onClick={() => void (update.phase === "available" ? update.downloadAndInstall() : update.checkForUpdate())}
+          disabled={!update.desktop || busy || (!canDownload && checkBlocked)}
+          onClick={() => void (canDownload ? update.downloadAndInstall() : update.checkForUpdate())}
         >
-          {update.phase === "available" ? <DownloadSimple /> : <ArrowClockwise />}
-          {actionLabel}
+          {canDownload ? <DownloadSimple /> : <ArrowClockwise />}
+          {updateButtonLabel(update)}
         </button>
       </div>
-      <div className={`update-message ${update.phase === "error" ? "is-error" : ""}`}>
+      <div role="status" className={`update-message ${update.phase === "error" ? "is-error" : ""}`}>
         {update.message}
-        {update.progress !== null && update.phase === "downloading" && <progress max="100" value={update.progress} />}
+        {update.progress !== null && (update.phase === "downloading" || update.phase === "paused") && <progress aria-label="更新下载进度" max="100" value={update.progress} />}
       </div>
       {update.desktop && <dl className="update-check-meta" aria-label="更新检查记录">
         <div><dt>最近尝试</dt><dd>{update.lastAttemptAt ? timeLabel(update.lastAttemptAt) : "尚未检查"}</dd></div>

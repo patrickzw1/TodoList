@@ -75,7 +75,7 @@ impl TodoMcpServer {
             Err(e) => Self::error(e),
         }
     }
-    pub(crate) fn workspace(&self, op: &'static str) -> Result<Workspace, String> {
+    pub(crate) fn workspace(&self, op: &'static str) -> Result<Arc<Workspace>, String> {
         self.read_workspace(op)?
             .ok_or_else(|| "TodoList workspace is not initialized; open desktop app once".into())
     }
@@ -142,11 +142,16 @@ impl TodoMcpServer {
     }
     pub(crate) fn tasks_v2(&self, input: ListTasksInput) -> Result<serde_json::Value, String> {
         let w = self.workspace("list_tasks")?;
-        let limit = input.limit.unwrap_or(DEFAULT_TASK_PAGE_SIZE);
+        let mut filter = input.filter.unwrap_or_default();
+        let snippets = filter.query.is_some() && input.projection.is_none();
+        let limit = input.limit.unwrap_or(if filter.query.is_some() {
+            DEFAULT_SEARCH_PAGE_SIZE
+        } else {
+            DEFAULT_TASK_PAGE_SIZE
+        });
         if !(1..=MAX_TASK_PAGE_SIZE).contains(&limit) {
             return Err(format!("limit must be 1 through {MAX_TASK_PAGE_SIZE}"));
         }
-        let mut filter = input.filter.unwrap_or_default();
         if let Some(project) = input.project_id {
             if filter.project_id.as_ref().is_some_and(|p| p != &project) {
                 return Err("conflicting project filters".into());
@@ -177,13 +182,15 @@ impl TodoMcpServer {
             Sort::Manual
         });
         let projection = input.projection.unwrap_or_default();
+        let shape = if snippets {
+            json!("snippets")
+        } else {
+            json!(projection)
+        };
         let fingerprint = request_fingerprint(
-            &json!({"filter":filter,"sort":sort,"projection":projection,"includeDone":input.include_done.unwrap_or(true)}),
+            &json!({"filter":filter,"sort":sort,"projection":shape,"includeDone":input.include_done.unwrap_or(true)}),
         );
-        let matches: Vec<_> = query::select(&w, &filter, sort)?
-            .into_iter()
-            .filter(|h| input.include_done.unwrap_or(true) || h.task.status != TaskStatus::Done)
-            .collect();
+        let matches = query::select(&w, &filter, sort, input.include_done.unwrap_or(true))?;
         let start = page_start(
             input.cursor.as_deref(),
             w.version,
@@ -194,17 +201,56 @@ impl TodoMcpServer {
         let tasks: Vec<_> = matches[start..end]
             .iter()
             .map(|h| {
-                let mut result = self.projected(h.task, projection);
-                if !h.reasons.is_empty() {
-                    result["matches"] = json!(h.reasons);
-                }
+                let mut result = if snippets {
+                    h.snippet()
+                } else {
+                    self.projected(h.task, projection)
+                };
+                h.add_matches(&mut result, snippets);
                 result
             })
             .collect();
         Ok(
-            json!({"workspaceVersion":w.version,"projection":projection,"count":tasks.len(),"totalCount":matches.len(),"limit":limit,"nextCursor":page_cursor(w.version,fingerprint,end,matches.len()),"tasks":tasks}),
+            json!({"workspaceVersion":w.version,"projection":shape,"count":tasks.len(),"totalCount":matches.len(),"limit":limit,"nextCursor":page_cursor(w.version,fingerprint,end,matches.len()),"tasks":tasks}),
         )
     }
+    // Project before serialization: a title or description read must not inspect managed files.
+    fn selected_fields(&self, task: &Task, requested: &HashSet<String>) -> serde_json::Value {
+        let mut value = json!({"id":task.id, "version":task.version});
+        for key in requested {
+            value[key] = match key.as_str() {
+                "id" | "version" => continue,
+                "title" => json!(task.title),
+                "projectId" => json!(task.project_id),
+                "status" => json!(task.status),
+                "priority" => json!(task.priority),
+                "dueDate" => json!(task.due_date),
+                "dueLabel" => json!(task.due_label),
+                "completedAt" => json!(task.completed_at),
+                "tags" => json!(task.tags),
+                "source" => json!(task.source),
+                "archived" => json!(task.archived),
+                "pinned" => json!(task.pinned),
+                "subtasks" => json!(task.subtasks),
+                "acceptanceCriteria" => json!(task.acceptance_criteria),
+                "dependencies" => json!(task.dependencies),
+                "attachments" => task
+                    .attachments
+                    .iter()
+                    .map(|f| self.file_output(f, "attachments"))
+                    .collect(),
+                "images" => task
+                    .images
+                    .iter()
+                    .map(|f| self.file_output(f, "images"))
+                    .collect(),
+                "description" => serde_json::Value::Null, // filled from the requested slice below
+                _ => unreachable!("validated task field"),
+            };
+        }
+        value
+    }
+
     pub(crate) fn get_v2(&self, input: GetTaskInput) -> Result<serde_json::Value, String> {
         let w = self.workspace("get_task")?;
         if !input.task_id.is_empty() && input.task_ids.is_some() {
@@ -283,16 +329,10 @@ impl TodoMcpServer {
                 Projection::Full
             });
             let mut value = if constrained {
-                self.task_output(task)
+                self.selected_fields(task, &requested)
             } else {
                 self.projected(task, projection)
             };
-            if constrained {
-                value
-                    .as_object_mut()
-                    .unwrap()
-                    .retain(|key, _| key == "id" || key == "version" || requested.contains(key));
-            }
             if value.get("description").is_some()
                 && (constrained
                     || input.description_start.is_some()
@@ -305,13 +345,18 @@ impl TodoMcpServer {
                         "description_limit must be 1 through {MAX_DESCRIPTION_SLICE} characters"
                     ));
                 }
-                let chars: Vec<_> = task.description.chars().collect();
-                if start > chars.len() {
+                let total = task.description.chars().count();
+                if start > total {
                     return Err("description_start exceeds description length".into());
                 }
-                let end = (start + limit).min(chars.len());
-                value["description"] = json!(chars[start..end].iter().collect::<String>());
-                value["descriptionRange"] = json!({"start":start,"end":end,"total":chars.len(),"nextStart":if end<chars.len(){Some(end)}else{None},"unit":"unicode characters"});
+                let end = (start + limit).min(total);
+                value["description"] = json!(task
+                    .description
+                    .chars()
+                    .skip(start)
+                    .take(limit)
+                    .collect::<String>());
+                value["descriptionRange"] = json!({"start":start,"end":end,"total":total,"nextStart":if end<total{Some(end)}else{None},"unit":"unicode characters"});
             }
             tasks.push(value);
         }
@@ -439,6 +484,8 @@ impl TodoMcpServer {
         ));
         result["capabilities"] = json!([
             "compact_queries",
+            "ranked_snippets",
+            "all_terms",
             "field_projections",
             "filtered_statistics",
             "atomic_batch",
@@ -460,7 +507,7 @@ impl TodoMcpServer {
             "webp",
             "bmp"
         ]);
-        result["limits"] = json!({"defaultTaskPage":DEFAULT_TASK_PAGE_SIZE,"maximumTaskPage":MAX_TASK_PAGE_SIZE,"batchTasks":mutations::MAX_BATCH_TASKS,"batchProjects":mutations::MAX_BATCH_PROJECTS,"textAttachmentBytes":files::MAX_TEXT_ATTACHMENT_BYTES,"fileInputBytes":file_content::MAX_INPUT_BYTES,"defaultContentBytes":files::DEFAULT_CONTENT_BYTES,"maximumTextPreviewBytes":files::MAX_PREVIEW_BYTES,"maximumOriginalImageBytes":file_content::MAX_OUTPUT,"imagePixels":16000000,"imageEdge":8192,"thumbnailEdge":1024,"changeRevisions":128,"changeJournalBytes":2097152,"ocr":"not provided; requires_ocr","binaryOffice":"unsupported"});
+        result["limits"] = json!({"defaultTaskPage":DEFAULT_TASK_PAGE_SIZE,"defaultSearchPage":DEFAULT_SEARCH_PAGE_SIZE,"maximumTaskPage":MAX_TASK_PAGE_SIZE,"batchTasks":mutations::MAX_BATCH_TASKS,"batchProjects":mutations::MAX_BATCH_PROJECTS,"textAttachmentBytes":files::MAX_TEXT_ATTACHMENT_BYTES,"fileInputBytes":file_content::MAX_INPUT_BYTES,"defaultContentBytes":files::DEFAULT_CONTENT_BYTES,"maximumTextPreviewBytes":files::MAX_PREVIEW_BYTES,"maximumOriginalImageBytes":file_content::MAX_OUTPUT,"imagePixels":16000000,"imageEdge":8192,"thumbnailEdge":1024,"changeRevisions":128,"changeJournalBytes":2097152,"ocr":"not provided; requires_ocr","binaryOffice":"unsupported"});
         Ok(result)
     }
 }

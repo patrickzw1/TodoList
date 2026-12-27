@@ -1,5 +1,5 @@
 import { isDueDateOnOrBefore, isValidIsoDate, localIsoDate, normalizeOptionalDueDate, UNSCHEDULED_DUE_DATE } from "./date-utils.ts";
-import { completionDate, completionTime } from "./task-activity.ts";
+import { completionDate, completionTime, taskAuditTimes } from "./task-activity.ts";
 import { searchTasks } from "./task-filtering.ts";
 import { moveTaskRelative } from "./workspace-actions.ts";
 import type { ActivityItem, Task, Workspace } from "./types";
@@ -82,12 +82,37 @@ export function findDuplicate(workspace: Workspace, projectId: string, title: st
     && task.projectId === projectId && normalizedTitle(task.title) === key);
 }
 
+export function recentByProject(tasks: Task[]) {
+  const grouped = new Map<string, { task: Task; updated: string | null; time: number }[]>();
+  for (const task of tasks) {
+    if (task.archived || task.status === "done") continue;
+    const { updatedAt, createdAt } = taskAuditTimes(task);
+    const updated = updatedAt ?? createdAt;
+    const time = updated ? Date.parse(updated) : 0;
+    const list = grouped.get(task.projectId);
+    if (!list) grouped.set(task.projectId, [{ task, updated, time }]);
+    else if (time > list[0].time) {
+      list[1] = list[0];
+      list[0] = { task, updated, time };
+    } else if (!list[1] || time > list[1].time) list[1] = { task, updated, time };
+  }
+  return grouped;
+}
+
+export function splitCapture(value: string) {
+  const [title, ...lines] = value.trim().split(/\r\n?|\n/);
+  return { title: title.trim(), description: lines.join("\n").trim() };
+}
+
 export interface IdeaInput {
   id: string;
   projectId: string;
   title: string;
   date: string | null;
   at: string;
+  description?: string;
+  attachments?: Task["attachments"];
+  images?: Task["images"];
   allowDuplicate?: boolean;
 }
 
@@ -100,9 +125,10 @@ export function captureIdea(workspace: Workspace, input: IdeaInput) {
     || (!input.allowDuplicate && findDuplicate(workspace, projectId, title))) return workspace;
   checkDate(date);
   const task: Task = {
-    id, projectId, title, description: "", status: "todo", priority: "medium", dueLabel: "未安排",
+    id, projectId, title, description: input.description ?? "", status: "todo", priority: "medium", dueLabel: "未安排",
     dueDate: UNSCHEDULED_DUE_DATE, tags: [], source: "手动创建", archived: false, pinned: false, version: 1,
-    subtasks: [], acceptanceCriteria: [], attachments: [], images: [], dependencies: [], createdAt: at, updatedAt: at,
+    subtasks: [], acceptanceCriteria: [], attachments: input.attachments ?? [], images: input.images ?? [],
+    dependencies: [], createdAt: at, updatedAt: at,
     activity: [{ id: "created-" + id, action: "创建任务", actor: "user", at }],
   };
   return {

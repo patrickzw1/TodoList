@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   aiUpdates, captureIdea, dayOffset, findDuplicate, inboxTasks, markUpdatesRead,
-  movePlannedTask, planForToday, scheduleTask,
+  movePlannedTask, planForToday, recentByProject, scheduleTask, splitCapture,
 } from "../src/daily-planning.ts";
 import { validateWorkspace } from "../src/workspace-backup.ts";
 
@@ -23,6 +23,41 @@ function workspace(tasks, dailyPlan = []) {
     tasks, dailyPlan,
   };
 }
+
+test("quick notes split after the first nonempty line and keep paragraph breaks", () => {
+  for (const [value, title, description] of [
+    ["", "", ""], ["  \n\t", "", ""], ["  随手记  ", "随手记", ""],
+    ["\n\r\n  标题 \r\n第二行\r\n\r\n第四行\r\n", "标题", "第二行\n\n第四行"],
+    ["题目\r描述", "题目", "描述"],
+  ]) assert.deepEqual(splitCapture(value), { title, description }, JSON.stringify(value));
+});
+
+test("sidebar selects only the two most recent open tasks in stable order for each project", () => {
+  const latest = "2026-12-27T12:00:00Z", older = "2026-12-26T12:00:00Z";
+  const items = [task("initial"), task("old", { updatedAt: older }), task("a1", { updatedAt: latest }),
+    task("archived", { archived: true, updatedAt: latest }), task("done", { status: "done", updatedAt: latest }),
+    task("a2", { createdAt: latest }), task("a3", { updatedAt: latest }),
+    task("b1", { projectId: "b" }), task("b2", { projectId: "b", updatedAt: older })];
+  const grouped = recentByProject(items);
+  assert.deepEqual(grouped.get("a").map((x) => x.task.id), ["a1", "a2"]);
+  assert.deepEqual(grouped.get("b").map((x) => x.task.id), ["b2", "b1"]);
+  assert.equal(grouped.get("b")[1].updated, null);
+});
+
+test("capture keeps a multiline description and both file sections in one planned task", () => {
+  const file = { id: "doc", originalName: "note.txt", addedAt: "2026-12-31T12:00:00Z", storageKey: "data:text/plain;base64,QQ==", mediaType: "text/plain", size: 1 };
+  const image = { ...file, id: "photo", originalName: "screen.png", mediaType: "image/png", storageKey: "data:image/png;base64,QQ==" };
+  const original = workspace([]);
+  const next = captureIdea(original, { id: "n", projectId: "b", title: " 标题 ", date: today, at: "2026-12-31T12:00:00Z",
+    description: "步骤 1\n\n步骤 2", attachments: [file], images: [image] });
+  assert.equal(original.tasks.length, 0);
+  assert.equal(next.version, 8);
+  assert.equal(next.tasks[0].title, "标题");
+  assert.equal(next.tasks[0].description, "步骤 1\n\n步骤 2");
+  assert.deepEqual(next.tasks[0].attachments, [file]);
+  assert.deepEqual(next.tasks[0].images, [image]);
+  assert.deepEqual(next.dailyPlan, [entry("n")]);
+});
 
 test("inbox includes all projects and legacy work, except archived, done, scheduled and dated tasks", () => {
   const w = workspace([

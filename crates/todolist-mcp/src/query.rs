@@ -34,6 +34,8 @@ pub enum MatchMode {
     Exact,
     #[default]
     Contains,
+    /// Match 1–4 whitespace-separated terms anywhere across the selected fields.
+    AllTerms,
     Fuzzy,
 }
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, schemars::JsonSchema, PartialEq)]
@@ -92,19 +94,21 @@ fn valid_enum<'a, T: Deserialize<'a>>(value: &'a str) -> bool {
     T::deserialize(StrDeserializer::<EnumError>::new(value)).is_ok()
 }
 
+fn fold(c: char) -> std::char::ToLowercase {
+    if ('\u{ff01}'..='\u{ff5e}').contains(&c) {
+        char::from_u32(c as u32 - 0xfee0).unwrap()
+    } else {
+        c
+    }
+    .to_lowercase()
+}
+
+fn folded(value: &str) -> impl Iterator<Item = char> + '_ {
+    value.chars().filter(|c| !c.is_whitespace()).flat_map(fold)
+}
+
 pub fn normalized(value: &str) -> String {
-    value
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .flat_map(|c| {
-            let c = if ('\u{ff01}'..='\u{ff5e}').contains(&c) {
-                char::from_u32(c as u32 - 0xfee0).unwrap()
-            } else {
-                c
-            };
-            c.to_lowercase()
-        })
-        .collect()
+    folded(value).collect()
 }
 pub fn calendar(value: &str) -> Result<NaiveDate, String> {
     let date = NaiveDate::parse_from_str(value, "%Y-%m-%d")
@@ -150,6 +154,14 @@ impl Filter {
             return Err(format!(
                 "query must be nonblank and at most {MAX_QUERY_CHARS} Unicode characters"
             ));
+        }
+        if self.match_mode == MatchMode::AllTerms
+            && self
+                .query
+                .as_deref()
+                .is_none_or(|q| q.split_whitespace().count() > 4)
+        {
+            return Err("all_terms requires 1 through 4 whitespace-separated terms".into());
         }
         if self.match_mode == MatchMode::Fuzzy
             && self
@@ -202,6 +214,7 @@ pub fn completion_day(task: &Task, zone: FixedOffset) -> Option<String> {
         .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
         .map(|t| t.with_timezone(&zone).format("%Y-%m-%d").to_string())
 }
+#[derive(Clone, Copy)]
 struct SearchField<'a> {
     field: &'static str,
     value: &'a str,
@@ -220,28 +233,29 @@ impl<'a> SearchField<'a> {
         }
     }
 }
-fn field_values(task: &Task) -> Vec<SearchField<'_>> {
-    let mut values = vec![
+fn field_values(task: &Task) -> impl Iterator<Item = SearchField<'_>> {
+    [
         SearchField::text("title", &task.title),
         SearchField::text("description", &task.description),
-    ];
-    values.extend(task.subtasks.iter().map(|s| SearchField {
+    ]
+    .into_iter()
+    .chain(task.subtasks.iter().map(|s| SearchField {
         item_id: Some(&s.id),
         completed: Some(s.completed),
         ..SearchField::text("subtasks", &s.title)
-    }));
-    values.extend(task.acceptance_criteria.iter().map(|s| SearchField {
+    }))
+    .chain(task.acceptance_criteria.iter().map(|s| SearchField {
         item_id: Some(&s.id),
         completed: Some(s.completed),
         ..SearchField::text("acceptance_criteria", &s.title)
-    }));
-    values.extend(
+    }))
+    .chain(
         task.dependencies
             .iter()
             .map(|s| SearchField::text("dependencies", s)),
-    );
-    values.extend(task.tags.iter().map(|s| SearchField::text("tags", s)));
-    values.extend(
+    )
+    .chain(task.tags.iter().map(|s| SearchField::text("tags", s)))
+    .chain(
         task.attachments
             .iter()
             .chain(&task.images)
@@ -249,12 +263,11 @@ fn field_values(task: &Task) -> Vec<SearchField<'_>> {
                 file_id: Some(&s.id),
                 ..SearchField::text("files", &s.original_name)
             }),
-    );
-    values
+    )
 }
 // Fuzzy comparisons are exhaustive inside an explicit budget; exceeding it is
 // an error, never a misleading complete "no matches" result.
-fn near(text: &str, query: &str, budget: &mut usize) -> Result<bool, String> {
+fn near(text: &str, query: &str, budget: &mut usize) -> Result<Option<usize>, String> {
     let a: Vec<_> = text.chars().collect();
     let b: Vec<_> = query.chars().collect();
     if a.len() > 2048 {
@@ -284,50 +297,115 @@ fn near(text: &str, query: &str, budget: &mut usize) -> Result<bool, String> {
                 row = next;
             }
             if row[b.len()] <= distance {
-                return Ok(true);
+                return Ok(Some(text.char_indices().nth(start).unwrap().0));
             }
         }
     }
-    Ok(false)
+    Ok(None)
 }
-fn excerpt(text: &str, query: &str) -> String {
-    let mut norm = String::new();
-    let mut map = Vec::new();
-    for (index, c) in text.char_indices() {
-        for n in normalized(&c.to_string()).chars() {
-            norm.push(n);
-            map.push(index);
+
+struct Reason<'a> {
+    entry: SearchField<'a>,
+    kind: &'static str,
+    // UTF-8 byte offset in the normalized text. Convert only the returned page.
+    offset: usize,
+    term_len: usize,
+}
+
+impl Reason<'_> {
+    fn render(&self, short: bool) -> Value {
+        let entry = self.entry;
+        let mut bytes = 0;
+        let mut at = 0;
+        for (index, c) in entry.value.chars().enumerate() {
+            if !c.is_whitespace() {
+                bytes += fold(c).map(char::len_utf8).sum::<usize>();
+                if bytes > self.offset {
+                    at = index;
+                    break;
+                }
+            }
         }
+        let length: usize = if short { 96 } else { 160 };
+        let before = (length / 4).min(length.saturating_sub(self.term_len));
+        let start = at.saturating_sub(before);
+        let excerpt: String = entry.value.chars().skip(start).take(length).collect();
+        let mut reason = json!({"field":entry.field,"excerpt":excerpt,"kind":self.kind});
+        if entry.field == "description" {
+            reason["start"] = json!(start);
+            reason["end"] = json!(start + excerpt.chars().count());
+        }
+        if let Some(id) = entry.item_id {
+            reason["itemId"] = json!(id);
+            reason["completed"] = json!(entry.completed);
+        }
+        if let Some(id) = entry.file_id {
+            reason["fileId"] = json!(id);
+        }
+        reason
     }
-    let start = norm
-        .find(query)
-        .and_then(|p| map.get(norm[..p].chars().count()).copied())
-        .unwrap_or(0);
-    let start = text[..start]
-        .char_indices()
-        .rev()
-        .nth(40)
-        .map(|(i, _)| i)
-        .unwrap_or(0);
-    text[start..].chars().take(160).collect()
 }
+
 pub struct Hit<'a> {
     pub task: &'a Task,
-    pub reasons: Vec<Value>,
-    pub score: usize,
-    pub index: usize,
+    reasons: Vec<Reason<'a>>,
+    score: usize,
+    index: usize,
 }
+
+impl Hit<'_> {
+    pub fn snippet(&self) -> Value {
+        let task = self.task;
+        let mut title: String = task.title.chars().take(80).collect();
+        if title.len() < task.title.len() {
+            title.pop();
+            title.push('…');
+        }
+        json!({"id":task.id,"projectId":task.project_id,"title":title,"status":task.status,
+            "version":task.version,"completedAt":task.completed_at})
+    }
+    pub fn add_matches(&self, result: &mut Value, short: bool) {
+        if !self.reasons.is_empty() {
+            let mut matches = Vec::with_capacity(self.reasons.len());
+            for reason in &self.reasons {
+                let rendered = reason.render(short);
+                // Several nearby terms often share one excerpt. Preserve distinct item/file IDs.
+                if !matches.contains(&rendered) {
+                    matches.push(rendered);
+                }
+            }
+            result["matches"] = Value::Array(matches);
+        }
+    }
+}
+
 pub fn select<'a>(
     workspace: &'a Workspace,
     filter: &Filter,
     sort: Sort,
+    include_done: bool,
 ) -> Result<Vec<Hit<'a>>, String> {
     filter.validate()?;
     let zone = offset(filter.utc_offset_minutes)?;
-    let query = filter.query.as_deref().map(normalized);
+    let mut terms = Vec::new();
+    if let Some(q) = &filter.query {
+        if filter.match_mode == MatchMode::AllTerms {
+            for term in q.split_whitespace().map(normalized) {
+                if !terms.contains(&term) {
+                    terms.push(term);
+                }
+            }
+        } else {
+            terms.push(normalized(q));
+        }
+    }
+    let mut text = String::new();
     let mut hits = Vec::new();
     let mut fuzzy_budget = 100_000;
     for (index, task) in workspace.tasks.iter().enumerate() {
+        if !include_done && task.status == task_core::TaskStatus::Done {
+            continue;
+        }
         if filter
             .project_id
             .as_ref()
@@ -340,17 +418,13 @@ pub fn select<'a>(
         {
             continue;
         }
-        let status = serde_json::to_value(&task.status).unwrap();
-        let priority = serde_json::to_value(&task.priority).unwrap();
-        if filter
-            .statuses
-            .as_ref()
-            .is_some_and(|v| !v.iter().any(|s| status == *s))
-            || filter
-                .priorities
-                .as_ref()
-                .is_some_and(|v| !v.iter().any(|s| priority == *s))
-        {
+        if filter.statuses.as_ref().is_some_and(|v| {
+            let status = json!(task.status);
+            !v.iter().any(|s| status == *s)
+        }) || filter.priorities.as_ref().is_some_and(|v| {
+            let priority = json!(task.priority);
+            !v.iter().any(|s| priority == *s)
+        }) {
             continue;
         }
         if filter.tags.as_ref().is_some_and(|v| {
@@ -368,15 +442,16 @@ pub fn select<'a>(
         {
             continue;
         }
-        let due = if task.due_date != "9999-12-31" && calendar(&task.due_date).is_ok() {
-            Some(task.due_date.as_str())
-        } else {
-            None
-        };
-        let completed = completion_day(task, zone);
-        if !in_range(due, &filter.due_from, &filter.due_to)
-            || !in_range(
-                completed.as_deref(),
+        if (filter.due_from.is_some() || filter.due_to.is_some())
+            && (task.due_date == "9999-12-31"
+                || calendar(&task.due_date).is_err()
+                || !in_range(Some(&task.due_date), &filter.due_from, &filter.due_to))
+        {
+            continue;
+        }
+        if (filter.completed_from.is_some() || filter.completed_to.is_some())
+            && !in_range(
+                completion_day(task, zone).as_deref(),
                 &filter.completed_from,
                 &filter.completed_to,
             )
@@ -385,51 +460,51 @@ pub fn select<'a>(
         }
         let mut reasons = Vec::new();
         let mut score = 0;
-        if let Some(q) = &query {
+        if !terms.is_empty() {
+            let mut best = [0; 4];
             for entry in field_values(task) {
-                let (field, value) = (entry.field, entry.value);
                 if filter
                     .fields
                     .as_ref()
-                    .is_some_and(|v| !v.iter().any(|s| s == field))
+                    .is_some_and(|fields| !fields.iter().any(|s| s == entry.field))
                 {
                     continue;
                 }
-                let text = normalized(value);
-                let exact = text == *q;
-                let contains = text.contains(q);
-                let matched = match filter.match_mode {
-                    MatchMode::Exact => exact,
-                    MatchMode::Contains => contains,
-                    MatchMode::Fuzzy => contains || near(&text, q, &mut fuzzy_budget)?,
-                };
-                if matched {
-                    score += if exact {
-                        100
-                    } else if contains {
-                        50
+                text.clear();
+                text.extend(folded(entry.value));
+                for (i, q) in terms.iter().enumerate() {
+                    let (kind, weight, offset) = if text == *q {
+                        ("exact", 100, 0)
+                    } else if filter.match_mode == MatchMode::Exact {
+                        continue;
+                    } else if let Some(at) = text.find(q) {
+                        ("contains", 50, at)
+                    } else if filter.match_mode == MatchMode::Fuzzy {
+                        let Some(at) = near(&text, q, &mut fuzzy_budget)? else {
+                            continue;
+                        };
+                        ("fuzzy", 10, at)
                     } else {
-                        10
+                        continue;
                     };
-                    if field == "title" {
-                        score += 30;
+                    let rank = weight + if entry.field == "title" { 60 } else { 0 };
+                    // A repeated checklist label must not outrank an exact title.
+                    if (terms.len() == 1 && reasons.len() < 4) || (terms.len() > 1 && best[i] == 0)
+                    {
+                        reasons.push(Reason {
+                            entry,
+                            kind,
+                            offset,
+                            term_len: q.chars().count(),
+                        });
                     }
-                    if reasons.len() < 4 {
-                        let mut reason = json!({"field":field,"excerpt":excerpt(value,q),"kind":if exact{"exact"}else if contains{"contains"}else{"fuzzy"}});
-                        if let Some(id) = entry.item_id {
-                            reason["itemId"] = json!(id);
-                            reason["completed"] = json!(entry.completed.unwrap());
-                        }
-                        if let Some(id) = entry.file_id {
-                            reason["fileId"] = json!(id);
-                        }
-                        reasons.push(reason);
-                    }
+                    best[i] = best[i].max(rank);
                 }
             }
-            if reasons.is_empty() {
+            if best[..terms.len()].contains(&0) {
                 continue;
             }
+            score = best.iter().sum();
         }
         hits.push(Hit {
             task,
@@ -479,7 +554,7 @@ pub fn stats(workspace: &Workspace, filter: &Filter, today: Option<&str>) -> Res
             .to_string()
     });
     calendar(&day)?;
-    let hits = select(workspace, filter, Sort::Manual)?;
+    let hits = select(workspace, filter, Sort::Manual, true)?;
     let mut states = json!({"todo":0,"in_progress":0,"blocked":0,"done":0});
     let (mut overdue, mut due_today, mut completed_today) = (0, 0, 0);
     for hit in &hits {
@@ -510,7 +585,10 @@ mod tests {
     #[test]
     fn chinese_normalization_and_fuzzy_are_bounded() {
         assert_eq!(normalized(" 完 成 ＡＢＣ \n"), "完成abc");
-        assert!(near("完成权限设计", "权限设汁", &mut 10000).unwrap());
+        assert_eq!(
+            near("完成权限设计", "权限设汁", &mut 10000).unwrap(),
+            Some("完成".len())
+        );
         assert!(near(&"长".repeat(2049), "权限", &mut 10000).is_err());
         assert!(near("权限设计", "全限设计", &mut 0).is_err());
     }

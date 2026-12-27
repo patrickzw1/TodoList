@@ -1,17 +1,26 @@
 import { friendlyUpdateError, type UpdateFailureStage } from "./update-status.ts";
 
-export type UpdatePhase = "idle" | "checking" | "available" | "downloading" | "downloaded" | "installing" | "latest" | "error";
+export type UpdatePhase = "idle" | "checking" | "available" | "paused" | "downloading" | "downloaded" | "installing" | "latest" | "error";
 export type ComponentBuildStatus = { desktopBuild: string; mcpBuild?: string; matches: boolean; message: string };
 export type UpdateRecovery = { attemptId: string; version: string; state: "failed" | "cancelled"; reason: string; installerDirectory: string; explorerOpened: boolean };
 export type UpdateDownloadEvent =
-  | { event: "Started"; data: { contentLength?: number } }
+  | { event: "Started"; data: { contentLength: number; resumedBytes?: number; restarted?: boolean } }
+  | { event: "Retrying"; data: { attempt: number; resumedBytes: number } }
   | { event: "Progress"; data: { chunkLength: number } }
   | { event: "Finished"; data?: Record<string, never> };
 
+function isInterrupted(error: unknown): error is { kind: "interrupted"; downloaded: number; total: number } {
+  return !!error && typeof error === "object" && "kind" in error && error.kind === "interrupted" &&
+    "downloaded" in error && typeof error.downloaded === "number" && error.downloaded >= 0 &&
+    "total" in error && typeof error.total === "number" && error.total > error.downloaded;
+}
+
 export interface ManagedSoftwareUpdate {
   version: string;
-  download(onEvent: (event: UpdateDownloadEvent) => void, options: { timeout: number }): Promise<void>;
-  install(options: { restartAfterInstall: boolean }): Promise<void>;
+  resumeBytes?: number;
+  size?: number;
+  download(onEvent: (event: UpdateDownloadEvent) => void): Promise<void>;
+  install(): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -107,6 +116,14 @@ export function createSoftwareUpdateManager(runtime: SoftwareUpdateRuntime) {
     publish({ phase: "error", message: friendlyUpdateError(error, stage), progress: null, availableVersion: null });
   };
 
+  const showPaused = (version: string, downloaded: number, total: number) => {
+    const progress = downloaded ? Math.floor(100 * downloaded / total) : null;
+    const message = progress === null ? "暂时无法连接更新服务器，请检查网络后重试。" :
+      progress === 100 ? "更新包已下载，继续后将验证签名并安装。" :
+        `已保留 ${progress || "不足 1"}% 的下载进度，网络恢复后可继续下载并重启。`;
+    publish({ phase: "paused", availableVersion: version, progress, message });
+  };
+
   const runCheck = (automatic: boolean) => {
     if (!runtime.desktop || disposed || !runtime.check) return Promise.resolve();
     if (checkInFlight) return checkInFlight;
@@ -139,7 +156,11 @@ export function createSoftwareUpdateManager(runtime: SoftwareUpdateRuntime) {
           });
         } else if (update) {
           availableUpdate = update;
-          publish({ phase: "available", availableVersion: update.version, message: `发现新版本 ${update.version}，下载前不会启动安装。` });
+          if (update.resumeBytes && update.size) {
+            showPaused(update.version, update.resumeBytes, update.size);
+          } else {
+            publish({ phase: "available", availableVersion: update.version, message: `发现新版本 ${update.version}，下载前不会启动安装。` });
+          }
         } else {
           publish({ phase: "latest", availableVersion: null, message: "当前已经是最新版本。" });
         }
@@ -172,27 +193,52 @@ export function createSoftwareUpdateManager(runtime: SoftwareUpdateRuntime) {
 
   const downloadAndInstall = async () => {
     const update = availableUpdate;
-    if (!update || disposed || snapshot.phase !== "available") return false;
+    if (!update || disposed || (snapshot.phase !== "available" && snapshot.phase !== "paused")) return false;
     let failureStage: UpdateFailureStage = "download";
     let downloaded = 0;
-    let contentLength: number | undefined;
-    publish({ phase: "downloading", message: "正在下载更新并验证签名；此时尚未开始安装……", progress: null });
+    let contentLength = 0;
+    let active = true;
+    publish({ phase: "downloading", message: "正在连接更新服务器……" });
     const onDownload = (event: UpdateDownloadEvent) => {
-      if (event.event === "Started") contentLength = event.data.contentLength;
-      if (event.event === "Progress") downloaded += event.data.chunkLength;
-      if (event.event === "Finished") publish({ progress: 100 });
-      else if (contentLength) publish({ progress: Math.min(99, Math.round((downloaded / contentLength) * 100)) });
+      if (!active || disposed || snapshot.phase !== "downloading") return;
+      if (event.event === "Finished") {
+        publish({ progress: 100 });
+        return;
+      }
+      if (event.event === "Started") {
+        contentLength = event.data.contentLength;
+        downloaded = event.data.resumedBytes ?? 0;
+        const message = event.data.restarted ? "更新包已变更或服务器不支持续传，正在重新下载……" :
+          downloaded === contentLength ? "正在验证已下载的更新包……" :
+          downloaded ? "正在继续下载更新……" : "正在下载更新，完成后将验证签名。";
+        publish({ message, progress: Math.floor(100 * downloaded / contentLength) });
+      } else if (event.event === "Retrying") {
+        downloaded = event.data.resumedBytes;
+        publish({ message: "连接中断，正在第 " + event.data.attempt + " 次重连……",
+          progress: contentLength ? Math.floor(100 * downloaded / contentLength) : null });
+      } else if (contentLength) {
+        downloaded += event.data.chunkLength;
+        const progress = Math.min(99, Math.floor(100 * downloaded / contentLength));
+        if (progress !== snapshot.progress) publish({ progress });
+      }
     };
     try {
-      await update.download(onDownload, { timeout: 10 * 60_000 });
+      await update.download(onDownload);
+      active = false;
+      if (disposed || availableUpdate !== update) return false;
       publish({ phase: "downloaded", progress: 100, message: "下载完成且签名有效，正在启动安装程序……" });
       failureStage = "install";
-      publish({ phase: "installing", message: "安装程序正在更新主程序与 MCP；只有完整成功后才会重新打开 TodoList。暂时不要再次启动 TodoList。" });
-      await update.install({ restartAfterInstall: true });
+      publish({ phase: "installing", message: "安装程序正在更新主程序与 MCP，成功后会重新打开 TodoList。请勿重复启动。" });
+      await update.install();
       await runtime.relaunch?.();
       return true;
     } catch (error) {
-      showFailure(error, failureStage);
+      active = false;
+      if (failureStage === "download" && isInterrupted(error)) {
+        showPaused(update.version, error.downloaded, error.total);
+      } else {
+        showFailure(error, failureStage);
+      }
       return false;
     }
   };

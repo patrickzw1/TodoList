@@ -1,12 +1,12 @@
 import {
-  CalendarBlank, CaretDown, CaretLeft, CaretRight, Circle, Folder, Gear, MagnifyingGlass, PencilSimple, Plus,
-  Sidebar, Sparkle, NotePencil, Stack, Tray,
+  CalendarBlank, CaretDown, CaretLeft, CaretRight, Circle, DotsThree, Folder, Gear, MagnifyingGlass, PencilSimple, Plus,
+  Sidebar, Sparkle, NotePencil, Stack, Trash, Tray,
 } from "@phosphor-icons/react";
-import { useMemo, useState } from "react";
-import type { Task, Workspace } from "./types";
-import { dayOffset } from "./daily-planning";
+import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { Workspace } from "./types";
+import type { SoftwareUpdateSnapshot } from "./software-update-manager";
+import { dayOffset, recentByProject } from "./daily-planning";
 import { localIsoDate } from "./date-utils";
-import { taskAuditTimes } from "./task-activity";
 import type { TaskListView } from "./task-filtering";
 
 export type DailyView = { kind: "plan" } | { kind: "inbox" } | { kind: "updates" };
@@ -37,31 +37,82 @@ function timestampLabel(date: Date) {
   return date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 }
 
-function recentByProject(tasks: Task[]) {
-  const grouped = new Map<string, { task: Task; updated: string | null }[]>();
-  for (const task of tasks) {
-    if (task.archived || task.status === "done") continue;
-    const list = grouped.get(task.projectId) ?? [];
-    const { updatedAt, createdAt } = taskAuditTimes(task);
-    list.push({ task, updated: updatedAt ?? createdAt });
-    grouped.set(task.projectId, list);
-  }
-  for (const list of grouped.values()) {
-    list.sort((a, b) => (b.updated ? Date.parse(b.updated) : 0) - (a.updated ? Date.parse(a.updated) : 0));
-  }
-  return grouped;
+type MenuAnchor = { id: string; trigger: HTMLButtonElement; last: boolean };
+
+function ProjectMenu({ id, anchor, dismiss, edit, remove }: {
+  id: string; anchor: MenuAnchor; dismiss: () => void; edit: () => void; remove: () => void;
+}) {
+  const panel = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const menu = panel.current!;
+    const rect = anchor.trigger.getBoundingClientRect();
+    const below = rect.bottom + 4;
+    const bottom = anchor.trigger.closest("nav")!.getBoundingClientRect().bottom;
+    const top = below + menu.offsetHeight <= bottom ? below : rect.top - menu.offsetHeight - 4;
+    menu.style.top = Math.max(8, top) + "px";
+    menu.style.left = Math.max(8, Math.min(rect.right - menu.offsetWidth, window.innerWidth - menu.offsetWidth - 8)) + "px";
+    menu.querySelector<HTMLElement>(anchor.last ? "button:last-child" : "button")?.focus({ preventScroll: true });
+    const outside = (event: PointerEvent) => {
+      const target = event.target as Node;
+      if (!menu.contains(target) && !anchor.trigger.contains(target)) dismiss();
+    };
+    document.addEventListener("pointerdown", outside);
+    window.addEventListener("resize", dismiss);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      window.removeEventListener("resize", dismiss);
+    };
+  }, [anchor, dismiss]);
+
+  const close = () => {
+    dismiss();
+    anchor.trigger.focus({ preventScroll: true });
+  };
+  return <div id={id} className="rail-menu" role="menu" aria-label="项目操作" ref={panel}
+    onBlur={(event) => {
+      if (!event.currentTarget.contains(event.relatedTarget) && event.relatedTarget !== anchor.trigger) dismiss();
+    }}
+    onKeyDown={(event) => {
+      if (event.key === "Escape" || event.key === "Tab") {
+        if (event.key === "Escape") event.preventDefault();
+        event.stopPropagation();
+        close();
+        return;
+      }
+      if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+      event.preventDefault();
+      const items = Array.from(event.currentTarget.querySelectorAll("button"));
+      const index = items.indexOf(document.activeElement as HTMLButtonElement);
+      const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 :
+        (index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+      items[next]?.focus({ preventScroll: true });
+    }}>
+    <button type="button" role="menuitem" tabIndex={-1} onClick={() => { close(); edit(); }}>
+      <PencilSimple />编辑项目
+    </button>
+    <button type="button" role="menuitem" tabIndex={-1} onClick={() => { close(); remove(); }}>
+      <Trash />删除项目…
+    </button>
+  </div>;
 }
 
 export function DailySidebar({
-  workspace, view, today, selectedId, inboxCount, unread, hasUpdate,
-  onView, onSelect, onCreateProject, onEditProject, onSearch, onCapture, onCollapse, onBack, onForward,
+  workspace, view, today, selectedId, inboxCount, unread, softwareUpdate,
+  onView, onSelect, onCreateProject, onEditProject, onDeleteProject, onProjectCapture, onSearch, onCapture, onCollapse, onBack, onForward,
 }: {
   workspace: Workspace; view: View; today: string; selectedId: string | null;
-  inboxCount: number; unread: number; hasUpdate: boolean;
+  inboxCount: number; unread: number;
+  softwareUpdate: Pick<SoftwareUpdateSnapshot, "phase" | "availableVersion" | "currentVersion">;
   onView: (view: View) => void; onSelect: (id: string, opener: HTMLElement) => void;
   onCreateProject: () => void; onEditProject: (id: string) => void; onSearch: () => void; onCapture: () => void;
+  onDeleteProject: (id: string) => void; onProjectCapture: (id: string) => void;
   onCollapse: () => void; onBack?: () => void; onForward?: () => void;
 }) {
+  const { phase, availableVersion, currentVersion } = softwareUpdate;
+  const hasUpdate = phase === "available" && availableVersion && availableVersion !== currentVersion;
+  const menuId = useId();
+  const [menu, setMenu] = useState<MenuAnchor | null>(null);
+  const dismiss = useCallback(() => setMenu(null), []);
   const [closed, setClosed] = useState<Set<string>>(() => new Set());
   const recent = useMemo(() => recentByProject(workspace.tasks), [workspace.tasks]);
   function toggle(id: string) {
@@ -95,10 +146,11 @@ export function DailySidebar({
     <div className="rail-heading">
       <span>项目</span><button type="button" onClick={onCreateProject} title="新建项目" aria-label="新建项目"><Plus /></button>
     </div>
-    <nav className="rail-projects" aria-label="本地项目">
+    <nav className="rail-projects" aria-label="本地项目" onScroll={menu ? dismiss : undefined}>
       {workspace.projects.map((project) => {
         const expanded = !closed.has(project.id);
-        const tasks = recent.get(project.id)?.slice(0, 2) ?? [];
+        const opened = menu?.id === project.id;
+        const tasks = recent.get(project.id) ?? [];
         const selected = view.kind === "project" && view.projectId === project.id;
         return <div key={project.id} className="rail-project">
           <div className={"rail-folder" + (selected ? " is-current" : "")}>
@@ -108,8 +160,18 @@ export function DailySidebar({
               onClick={() => onView({ kind: "project", projectId: project.id })}>
               <Folder style={{ color: project.color }} /><span>{project.name}</span>
             </button>
-            <button type="button" className="rail-edit" title="编辑项目" aria-label={"编辑项目 " + project.name}
-              onClick={() => onEditProject(project.id)}><PencilSimple /></button>
+            <button type="button" className="rail-action rail-more" aria-label={project.name + "的更多操作"}
+              aria-haspopup="menu" aria-expanded={opened} aria-controls={opened ? menuId : undefined} title="更多操作"
+              onClick={(event) => setMenu(opened ? null : { id: project.id, trigger: event.currentTarget, last: false })}
+              onKeyDown={(event) => {
+                if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+                event.preventDefault();
+                setMenu({ id: project.id, trigger: event.currentTarget, last: event.key === "ArrowUp" });
+              }}><DotsThree weight="bold" /></button>
+            <button type="button" className="rail-action rail-compose" title={"在“" + project.name + "”中新建任务"}
+              aria-label={"在“" + project.name + "”中新建任务"} onClick={() => onProjectCapture(project.id)}><NotePencil /></button>
+            {opened && <ProjectMenu id={menuId} anchor={menu} dismiss={dismiss}
+              edit={() => onEditProject(project.id)} remove={() => onDeleteProject(project.id)} />}
           </div>
           {expanded && tasks.map(({ task, updated }) => <button key={task.id} type="button" className="rail-task"
             aria-expanded={selectedId === task.id} title={task.title} onClick={(event) => onSelect(task.id, event.currentTarget)}>
@@ -121,7 +183,7 @@ export function DailySidebar({
     </nav>
     <div className="rail-bottom">
       <button type="button" aria-current={view.kind === "settings" ? "page" : undefined} onClick={() => onView({ kind: "settings" })}>
-        <Gear />设置{hasUpdate && <span className="rail-count">可更新</span>}
+        <Gear />设置{hasUpdate && <span className="rail-count" title={"可更新至 " + availableVersion}>可更新</span>}
       </button>
     </div>
   </aside>;

@@ -93,7 +93,7 @@ export function DailyPanel(props: Props) {
   const today = localIsoDate(date);
   const [showDone, setShowDone] = useState(false);
   const drag = usePointerTaskReorder(".row-focus", ".day-scroll");
-  const groups = useMemo(() => planForToday(workspace, today), [workspace, today]);
+  const groups = useMemo(() => view.kind === "plan" ? planForToday(workspace, today) : null, [view.kind, workspace, today]);
   const projects = useMemo(() => new Map(workspace.projects.map((project) => [project.id, project.name])), [workspace.projects]);
   const plans = useMemo(() => new Map(workspace.dailyPlan?.map((entry) => [entry.taskId, entry.date])), [workspace.dailyPlan]);
 
@@ -104,10 +104,12 @@ export function DailyPanel(props: Props) {
     workspace.projects, query);
   const filtered = Boolean(query.trim() || projectId);
   const isInbox = view.kind === "inbox";
-  const primary = filter(isInbox ? inbox : groups.focus);
-  const previous = filter(groups.previous), due = filter(groups.due), waiting = filter(groups.waiting), done = filter(groups.done);
-  const order = primary.map((task) => task.id);
-  const onlyYesterday = previous.every((task) => plans.get(task.id) === dayOffset(today, -1));
+  const primary = filter(groups ? groups.focus : inbox);
+  const previous = groups ? filter(groups.previous) : [], due = groups ? filter(groups.due) : [];
+  const waiting = groups ? filter(groups.waiting) : [], done = groups ? filter(groups.done) : [];
+  const order = groups ? primary.map((task) => task.id) : [];
+  const yesterday = dayOffset(today, -1);
+  const onlyYesterday = previous.every((task) => plans.get(task.id) === yesterday);
   const noResults = !primary.length && (isInbox || !(previous.length || due.length || waiting.length || done.length));
   function rows(list: Task[], group: Group) {
     return list.map((task) => <TaskLine key={task.id} task={task} group={group} date={date} project={projects.get(task.projectId) ?? ""}

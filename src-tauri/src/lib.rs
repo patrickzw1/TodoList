@@ -14,6 +14,7 @@ mod backup;
 mod codex_integration;
 mod managed_files;
 mod stable_update;
+mod update_download;
 mod update_recovery;
 pub mod window_actions;
 
@@ -110,32 +111,40 @@ fn load_workspace_version(state: tauri::State<'_, AppState>) -> Result<Option<u6
     result
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CaptureFiles {
+    task_id: String,
+    paths: Vec<std::path::PathBuf>,
+}
+
 #[tauri::command]
-fn save_workspace(
+async fn save_workspace(
     state: tauri::State<'_, AppState>,
     workspace: Workspace,
+    capture_files: Option<CaptureFiles>,
 ) -> Result<Workspace, String> {
     let started = Instant::now();
     state
         .logger
         .record(Record::new("ipc_arrived", "save_workspace", "started"));
-    let saved = state
-        .store
-        .save_workspace(&workspace)
-        .inspect_err(|error| {
-            state.logger.record(
-                Record::new("save_failed", "save_workspace", "error")
-                    .error(&error)
-                    .duration(started.elapsed()),
-            );
-        })?;
+    let store = state.store.clone();
+    let saved = tauri::async_runtime::spawn_blocking(move || match capture_files {
+        Some(files) => store.save_workspace_with_files(workspace, &files.task_id, &files.paths),
+        None => store.save_workspace(&workspace),
+    })
+    .await
+    .map_err(|error| error.to_string())?
+    .inspect_err(|error| {
+        state.logger.record(
+            Record::new("save_failed", "save_workspace", "error")
+                .error(&error)
+                .duration(started.elapsed()),
+        );
+    })?;
     state.logger.record(
         Record::new("save_completed", "save_workspace", "ok")
-            .workspace(
-                workspace.version,
-                workspace.projects.len(),
-                workspace.tasks.len(),
-            )
+            .workspace(saved.version, saved.projects.len(), saved.tasks.len())
             .duration(started.elapsed()),
     );
     if let Err(error) = state.store.cleanup_managed_files() {
@@ -336,6 +345,7 @@ pub fn run() {
                     .record(Record::new("cleanup_failed", "managed_files", "error").error(&error));
                 eprintln!("Could not finish pending managed file cleanup: {error}");
             }
+            update_download::cleanup_installed(app.handle());
             if let Err(error) = update_recovery::cleanup_expired_update_attempts(app.handle()) {
                 logger.record(
                     Record::new("cleanup_failed", "update_attempts", "error").error(&error),
@@ -374,6 +384,8 @@ pub fn run() {
             ai_integration::configure_ai_integration,
             ai_integration::remove_ai_integration,
             stable_update::check_stable_update,
+            update_download::download_stable_update,
+            update_download::install_stable_update,
             update_recovery::component_build_status,
             update_recovery::update_recovery_status,
             update_recovery::retry_update_installer,

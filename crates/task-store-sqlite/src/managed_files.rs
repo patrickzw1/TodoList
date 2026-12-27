@@ -296,6 +296,12 @@ mod tests {
     use task_core::{Priority, Project, Task, TaskStatus};
 
     fn workspace_with(file: ManagedFile) -> Workspace {
+        let mut workspace = capture_workspace();
+        workspace.tasks[0].attachments.push(file);
+        workspace
+    }
+
+    fn capture_workspace() -> Workspace {
         Workspace {
             sticky_task_order: vec![],
             daily_plan: vec![],
@@ -326,11 +332,86 @@ mod tests {
                 version: 1,
                 subtasks: vec![],
                 acceptance_criteria: vec![],
-                attachments: vec![file],
+                attachments: vec![],
                 images: vec![],
                 dependencies: vec![],
                 activity: vec![],
             }],
+        }
+    }
+
+    #[test]
+    fn capture_saves_images_and_documents_with_their_task_in_one_revision() {
+        let root = tempfile::tempdir().unwrap();
+        let store = crate::SqliteTaskStore::open(root.path().join("tasks.sqlite")).unwrap();
+        let doc = root.path().join("说明.md");
+        let image = root.path().join("screen.PNG");
+        fs::write(&doc, b"details").unwrap();
+        fs::write(&image, b"pixels").unwrap();
+        let result = store
+            .save_workspace_with_files(capture_workspace(), "t", &[doc.clone(), image.clone()])
+            .unwrap();
+        let saved = store.load_workspace().unwrap().unwrap();
+        assert_eq!(
+            serde_json::to_value(&result).unwrap(),
+            serde_json::to_value(&saved).unwrap()
+        );
+        assert_eq!(saved.version, 1);
+        assert_eq!(saved.tasks[0].attachments.len(), 1);
+        assert_eq!(saved.tasks[0].images.len(), 1);
+        for (file, original) in [
+            (&saved.tasks[0].attachments[0], doc),
+            (&saved.tasks[0].images[0], image),
+        ] {
+            let managed =
+                resolve_storage_key(&store.managed_files_root(), &file.storage_key).unwrap();
+            assert_ne!(managed, original);
+            assert_eq!(fs::read(managed).unwrap(), fs::read(&original).unwrap());
+            assert!(!Path::new(&file.storage_key).is_absolute());
+            assert_eq!(
+                file.original_name,
+                original.file_name().unwrap().to_string_lossy()
+            );
+        }
+    }
+
+    #[test]
+    fn capture_rolls_back_its_copies_on_missing_source_or_conflict() {
+        let root = tempfile::tempdir().unwrap();
+        let store = crate::SqliteTaskStore::open(root.path().join("tasks.sqlite")).unwrap();
+        let doc = root.path().join("source.txt");
+        fs::write(&doc, b"original").unwrap();
+        let files_root = store.managed_files_root();
+        let unrelated = import_into_root(&files_root, &doc, "attachment").unwrap();
+        let unrelated_path = resolve_storage_key(&files_root, &unrelated.storage_key).unwrap();
+        let mut initial = capture_workspace();
+        initial.tasks.clear();
+        store.save_workspace(&initial).unwrap();
+        for (target, version, paths) in [
+            ("t", 2, vec![doc.clone(), root.path().join("missing.txt")]),
+            ("t", 1, vec![doc.clone()]),
+            ("unknown", 2, vec![doc.clone()]),
+        ] {
+            let mut candidate = capture_workspace();
+            candidate.version = version;
+            let error = store
+                .save_workspace_with_files(candidate, target, &paths)
+                .unwrap_err();
+            if version == 1 {
+                assert!(error.contains("workspace version conflict"));
+            }
+            assert_eq!(
+                serde_json::to_value(store.load_workspace().unwrap().unwrap()).unwrap(),
+                serde_json::to_value(&initial).unwrap()
+            );
+            assert_eq!(fs::read(&doc).unwrap(), b"original");
+            assert_eq!(fs::read(&unrelated_path).unwrap(), b"original");
+            assert_eq!(
+                fs::read_dir(files_root.join("attachments"))
+                    .unwrap()
+                    .count(),
+                1
+            );
         }
     }
 

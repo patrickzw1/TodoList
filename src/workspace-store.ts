@@ -9,6 +9,7 @@ import type { Task, Workspace } from "./types";
 
 const demo = !isDesktopHost() && new URLSearchParams(window.location.search).get("demo") === "1";
 const STORAGE_KEY = demo ? "todolist-demo-workspace-v1" : "todolist-workspace-v1";
+const VERSION_KEY = "todolist-workspace-version-v1";
 const CHANGE_EVENT = "todolist-workspace-changed";
 const VERSION_POLL_MS = 2000;
 const READ_TIMEOUT_MS = 10000;
@@ -30,6 +31,8 @@ function recordFrontend(event: FrontendEvent, workspace?: Workspace, durationMs?
 }
 
 type WorkspaceUpdater = (current: Workspace) => Workspace;
+interface CaptureFiles { taskId: string; paths: string[] }
+export type SaveCapture = (apply: WorkspaceUpdater, files?: CaptureFiles) => Promise<Workspace | null>;
 
 function isTauriRuntime() {
   return "__TAURI_INTERNALS__" in window;
@@ -65,7 +68,15 @@ async function readFromDesktop<T>(command: "load_workspace" | "load_workspace_ve
 }
 
 function errorText(error: unknown) {
-  return error instanceof Error ? error.message : String(error);
+  if (typeof error === "object" && error && "name" in error && error.name === "QuotaExceededError") {
+    return "浏览器存储空间不足，请移除较大的附件后重试";
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  if (message.includes("larger than the 100 MB limit")) return "单个文件不能超过 100 MB，请移除过大的文件后重试";
+  if (message.includes("Could not read the selected file") || message.includes("not a regular file")) {
+    return "无法读取所选文件，请检查文件位置或重新选择";
+  }
+  return message;
 }
 
 function isVersionConflict(error: unknown) {
@@ -109,9 +120,13 @@ function normalizeWorkspace(workspace: Workspace): Workspace {
 }
 
 function cacheWorkspace(workspace: Workspace, announce = false) {
-  try { window.localStorage.setItem(STORAGE_KEY, JSON.stringify(workspace)); } catch (error) {
-    // SQLite has already succeeded on desktop; this cache is only a hint.
-    if (!isTauriRuntime()) throw error;
+  if (isDesktopHost()) {
+    if (!announce) return;
+    // SQLite is authoritative. Other windows only need a signal to re-read the version.
+    try { window.localStorage.setItem(VERSION_KEY, String(workspace.version)); }
+    catch { /* A blocked hint is recovered by the regular version poll. */ }
+  } else {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(workspace));
   }
   if (announce) window.dispatchEvent(new CustomEvent(CHANGE_EVENT));
 }
@@ -140,14 +155,14 @@ async function loadPersistedWorkspace(): Promise<Workspace> {
   }
 }
 
-async function saveWithRebase(initial: Workspace, updater: WorkspaceUpdater, restore = false) {
+async function saveWithRebase(initial: Workspace, updater: WorkspaceUpdater, restore: boolean, captureFiles?: CaptureFiles) {
   let candidate = initial;
   let merged = false;
 
   for (let attempt = 0; attempt < MAX_SAVE_ATTEMPTS; attempt += 1) {
     try {
       if (restore) candidate = await invoke<Workspace>("restore_workspace", { workspace: candidate });
-      else candidate = await invoke<Workspace>("save_workspace", { workspace: candidate });
+      else candidate = await invoke<Workspace>("save_workspace", { workspace: candidate, captureFiles });
       cacheWorkspace(candidate, true);
       return { workspace: candidate, merged };
     } catch (error) {
@@ -275,8 +290,9 @@ export function useWorkspace(pollForExternalChanges = false) {
   }, [refresh]);
 
   useEffect(() => {
-    const handleChange = () => {
+    const handleChange = (event?: Event) => {
       if (pendingWritesRef.current > 0) return;
+      if (event?.type === "storage" && (event as StorageEvent).key !== (isDesktopHost() ? VERSION_KEY : STORAGE_KEY)) return;
       if (isDesktopHost()) { void refreshIfChanged(); return; }
       const cached = readBrowserWorkspace();
       if (cached.version >= workspaceRef.current.version) applyWorkspace(cached, false);
@@ -293,7 +309,7 @@ export function useWorkspace(pollForExternalChanges = false) {
     };
   }, [applyWorkspace, pollForExternalChanges, refreshIfChanged]);
 
-  const commit = useCallback((apply: WorkspaceUpdater, restore = false) => {
+  const enqueue = useCallback((apply: WorkspaceUpdater, restore = false, captureFiles?: CaptureFiles) => {
     if (!loadedRef.current) return false;
     const updater = (current: Workspace) => {
       const next = apply(current);
@@ -318,10 +334,14 @@ export function useWorkspace(pollForExternalChanges = false) {
       setStorageMessage(`保存失败：${errorText(error)}`);
       return false;
     }
-    changeEpochRef.current += 1;
+    const epoch = ++changeEpochRef.current;
     pendingWritesRef.current += 1;
-    workspaceRef.current = optimistic;
-    setWorkspace(optimistic);
+    // Only the native result contains managed file IDs. Never expose an
+    // incomplete card to a second edit while its copies are being prepared.
+    if (!captureFiles) {
+      workspaceRef.current = optimistic;
+      setWorkspace(optimistic);
+    }
     setStorageState("saving");
     setStorageMessage("正在保存");
 
@@ -330,7 +350,7 @@ export function useWorkspace(pollForExternalChanges = false) {
         cacheWorkspace(optimistic, true);
         setStorageState("saved");
         setStorageMessage("本地已保存");
-        return true;
+        return optimistic;
       } catch (error) {
         applyWorkspace(previous, false);
         setStorageState("error");
@@ -349,7 +369,7 @@ export function useWorkspace(pollForExternalChanges = false) {
       const candidate = latest ? updater(latest) : optimistic;
       if (latest && candidate === latest) return { workspace: latest, merged: false };
       if (!restore && latest) validateWorkspaceCompletion(latest, candidate);
-      return saveWithRebase(candidate, updater, restore);
+      return saveWithRebase(candidate, updater, restore, captureFiles);
     });
     writeQueueRef.current = operation.then(({ workspace: persisted }) => persisted, () => undefined);
     void operation.then(({ workspace: persisted, merged }) => {
@@ -376,16 +396,22 @@ export function useWorkspace(pollForExternalChanges = false) {
       if (!mountedRef.current) return;
       if (pendingWritesRef.current === 0) {
         try {
-          applyWorkspace(await loadPersistedWorkspace());
+          const latest = await loadPersistedWorkspace();
+          if (epoch !== changeEpochRef.current || !mountedRef.current) return;
+          applyWorkspace(latest);
         } catch (reloadError) {
+          if (epoch !== changeEpochRef.current || !mountedRef.current) return;
           console.error("Could not reload TodoList after a failed save", reloadError);
         }
       }
       setStorageState("error");
       setStorageMessage(`保存失败：${errorText(error)}`);
     });
-    return true;
+    return writeQueueRef.current;
   }, [applyWorkspace]);
 
-  return { workspace, ready, loaded, commit, refresh, storageState, storageMessage, readTrace };
+  const commit = useCallback((apply: WorkspaceUpdater, restore = false) => Boolean(enqueue(apply, restore)), [enqueue]);
+  const saveCapture = useCallback<SaveCapture>(async (apply, files) => (await enqueue(apply, false, files)) || null, [enqueue]);
+
+  return { workspace, ready, loaded, commit, saveCapture, refresh, storageState, storageMessage, readTrace };
 }
