@@ -9,6 +9,7 @@ const CARGO_MANIFESTS = [
   ["crates/task-diagnostics/Cargo.toml", "task-diagnostics"],
   ["crates/task-store-sqlite/Cargo.toml", "task-store-sqlite"],
   ["crates/todolist-mcp/Cargo.toml", "todolist-mcp"],
+  ["crates/todolist-installer/Cargo.toml", "todolist-installer"],
 ];
 
 function replaceSingle(text, pattern, replacement, label) {

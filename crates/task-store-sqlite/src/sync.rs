@@ -31,6 +31,18 @@ fn remove_runtime_file_fields(value: &mut Value) {
 pub(crate) fn initialize(connection: &Connection) -> Result<(), String> {
     connection.execute_batch("CREATE TABLE IF NOT EXISTS workspace_sync_state (id INTEGER PRIMARY KEY CHECK(id=1),epoch TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS workspace_changes (version INTEGER PRIMARY KEY, previous_version INTEGER, changes_json TEXT NOT NULL, reset INTEGER NOT NULL);").map_err(|e|e.to_string())?;
+    // INSERT OR IGNORE still takes the writer lock when the epoch already exists.
+    // An initialized GUI or MCP can open the last committed snapshot during a save.
+    let initialized: bool = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM workspace_sync_state WHERE id=1)",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if initialized {
+        return Ok(());
+    }
     connection
         .execute(
             "INSERT OR IGNORE INTO workspace_sync_state(id,epoch) VALUES(1,?1)",
@@ -43,6 +55,39 @@ pub(crate) fn initialize(connection: &Connection) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn initialized_store_reopens_while_another_client_is_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("busy.sqlite");
+        let first = SqliteTaskStore::open(&path).unwrap();
+        let mut writer = first.connection().unwrap();
+        let current_epoch = |connection: &Connection| -> String {
+            connection
+                .query_row(
+                    "SELECT epoch FROM workspace_sync_state WHERE id=1",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap()
+        };
+        let epoch = current_epoch(&writer);
+        let transaction = writer
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        transaction
+            .execute(
+                "UPDATE workspace_sync_state SET epoch='uncommitted' WHERE id=1",
+                [],
+            )
+            .unwrap();
+
+        let second = SqliteTaskStore::open(&path).unwrap();
+        second.cleanup_managed_files().unwrap();
+        assert_eq!(current_epoch(&second.connection().unwrap()), epoch);
+        transaction.rollback().unwrap();
+        assert_eq!(current_epoch(&writer), epoch);
+    }
+
     #[test]
     fn review_receipt_table_never_stores_nested_runtime_file_paths() {
         let dir = tempfile::tempdir().unwrap();

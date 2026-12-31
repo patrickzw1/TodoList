@@ -178,8 +178,11 @@ export function TaskFileSections({ taskId, attachments, images, onAdd, onRemove 
 
   const openAttachment = async (file: ManagedFile) => {
     try {
-      if (isTauri()) await invoke("open_managed_file", { storageKey: file.storageKey });
-      else window.open(file.storageKey, "_blank", "noopener,noreferrer");
+      setMessage(null);
+      if (isTauri()) {
+        const action = await invoke<string>("open_managed_file", { storageKey: file.storageKey });
+        if (action === "revealed") setMessage({ kind: "attachments", text: "此类附件仅在文件夹中显示，不会直接运行。" });
+      } else window.open(file.storageKey, "_blank", "noopener,noreferrer");
       setUnavailable((current) => { const next = new Set(current); next.delete(file.id); return next; });
     } catch (reason) {
       setUnavailable((current) => new Set(current).add(file.id));

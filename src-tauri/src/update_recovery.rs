@@ -1,33 +1,19 @@
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use crate::stable_update::stable_version;
+use serde::Serialize;
 use std::{
     fs,
-    io::Read,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     process::Command,
     time::{Duration, SystemTime},
 };
 use tauri::AppHandle;
+use todolist_installer::cache::{
+    remove_owned_attempt, simple_component, validate_attempt, ValidAttempt, STATE_FILE,
+};
+#[cfg(test)]
+use todolist_installer::cache::{sha256, UpdateStateFile, CACHE_OWNER};
 
-const CACHE_OWNER: &str = "app.todolist.desktop.updater-cache.v1";
-const STATE_FILE: &str = ".todolist-update-state.json";
 const RETENTION: Duration = Duration::from_secs(30 * 24 * 60 * 60);
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct UpdateStateFile {
-    owner: String,
-    attempt_id: String,
-    version: String,
-    installer_file: String,
-    installer_sha256: String,
-    install_dir: String,
-    state: String,
-    reason: String,
-    explorer_opened: bool,
-    created_at: String,
-    updated_at: String,
-}
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -49,13 +35,6 @@ pub struct ComponentBuildStatus {
     message: String,
 }
 
-#[derive(Clone, Debug)]
-struct ValidAttempt {
-    root: PathBuf,
-    installer: PathBuf,
-    state: UpdateStateFile,
-}
-
 fn build_identity() -> String {
     let channel = if cfg!(feature = "production") {
         "production"
@@ -73,180 +52,59 @@ fn current_install_dir(_app: &AppHandle) -> Result<PathBuf, String> {
         .ok_or_else(|| "Could not resolve the TodoList install directory".to_string())
 }
 
-fn path_equals(left: &Path, right: &Path) -> bool {
-    let left = left.canonicalize().unwrap_or_else(|_| left.to_path_buf());
-    let right = right.canonicalize().unwrap_or_else(|_| right.to_path_buf());
-    if cfg!(windows) {
-        left.to_string_lossy()
-            .eq_ignore_ascii_case(&right.to_string_lossy())
-    } else {
-        left == right
+// A retained installer can predate a later successful update. Enforce the same
+// rule when creating the Settings card and when handling a previously shown card.
+fn can_retry(attempt: &ValidAttempt) -> bool {
+    if !matches!(attempt.state.state.as_str(), "failed" | "cancelled") {
+        return false;
     }
-}
-
-fn simple_component(value: &str) -> bool {
-    let mut components = Path::new(value).components();
-    matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none()
-}
-
-fn sha256(path: &Path) -> Result<String, String> {
-    let mut file = fs::File::open(path).map_err(|error| error.to_string())?;
-    let mut digest = Sha256::new();
-    let mut buffer = [0_u8; 64 * 1024];
-    loop {
-        let read = file.read(&mut buffer).map_err(|error| error.to_string())?;
-        if read == 0 {
-            break;
-        }
-        digest.update(&buffer[..read]);
-    }
-    Ok(format!("{:x}", digest.finalize()))
-}
-
-fn validate_attempt(root: &Path, install_dir: &Path) -> Result<ValidAttempt, String> {
-    let metadata = fs::symlink_metadata(root).map_err(|error| error.to_string())?;
-    if metadata.file_type().is_symlink() || !metadata.is_dir() {
-        return Err("Update cache entry is not a regular directory".into());
-    }
-    let state_path = root.join(STATE_FILE);
-    let state_metadata = fs::symlink_metadata(&state_path).map_err(|error| error.to_string())?;
-    if state_metadata.file_type().is_symlink() || !state_metadata.is_file() {
-        return Err("Update cache marker is not a regular file".into());
-    }
-    let state: UpdateStateFile =
-        serde_json::from_slice(&fs::read(&state_path).map_err(|error| error.to_string())?)
-            .map_err(|error| error.to_string())?;
-    if state.owner != CACHE_OWNER
-        || !simple_component(&state.attempt_id)
-        || !simple_component(&state.installer_file)
-        || root.file_name().and_then(|name| name.to_str()) != Some(&state.attempt_id)
-        || !state
-            .attempt_id
-            .starts_with(&format!("TodoList-{}-updater-", state.version))
-        || state.installer_file != format!("TodoList-{}-installer.exe", state.version)
-        || !path_equals(Path::new(&state.install_dir), install_dir)
-    {
-        return Err("Update cache ownership does not match this installation".into());
-    }
-    let installer = root.join(&state.installer_file);
-    match fs::symlink_metadata(&installer) {
-        Ok(installer_metadata) => {
-            if installer_metadata.file_type().is_symlink() || !installer_metadata.is_file() {
-                return Err("Retained update installer is unavailable".into());
-            }
-            if sha256(&installer)? != state.installer_sha256.to_ascii_lowercase() {
-                return Err("Retained update installer failed its ownership hash check".into());
-            }
-        }
-        Err(error)
-            if error.kind() == std::io::ErrorKind::NotFound && state.state == "installed" =>
-        {
-            // Cleanup deletes the verified installer before its marker. If the
-            // process is interrupted between those operations, the owned
-            // installed marker remains sufficient to finish deleting the now
-            // non-retryable cache on the next startup.
-        }
-        Err(error) => return Err(error.to_string()),
-    }
-    Ok(ValidAttempt {
-        root: root.to_path_buf(),
-        installer,
-        state,
-    })
-}
-
-fn attempts_for(temp_root: &Path, install_dir: &Path) -> Vec<ValidAttempt> {
-    let Ok(entries) = fs::read_dir(temp_root) else {
-        return Vec::new();
+    let Some(target) = stable_version(&attempt.state.version) else {
+        return false;
     };
-    entries
+    stable_version(env!("CARGO_PKG_VERSION")).is_some_and(|installed| target > installed)
+}
+
+// The main window requests this once when its update manager starts. Use the
+// same ownership and installer hash check for maintenance and for the retry card.
+fn recover_attempts(temp_root: &Path, install_dir: &Path, now: SystemTime) -> Option<ValidAttempt> {
+    fs::read_dir(temp_root)
+        .ok()?
         .flatten()
-        .filter_map(|entry| validate_attempt(&entry.path(), install_dir).ok())
-        .collect()
-}
-
-fn latest_recovery(temp_root: &Path, install_dir: &Path) -> Option<ValidAttempt> {
-    let mut attempts: Vec<_> = attempts_for(temp_root, install_dir)
-        .into_iter()
-        .filter(|attempt| matches!(attempt.state.state.as_str(), "failed" | "cancelled"))
-        .collect();
-    attempts.sort_by(|left, right| left.state.updated_at.cmp(&right.state.updated_at));
-    attempts.pop()
-}
-
-fn remove_owned_attempt(attempt: ValidAttempt) -> Result<(), String> {
-    let state_path = attempt.root.join(STATE_FILE);
-    for entry in fs::read_dir(&attempt.root).map_err(|error| error.to_string())? {
-        let entry = entry.map_err(|error| error.to_string())?;
-        let name = entry.file_name();
-        if name != std::ffi::OsStr::new(STATE_FILE)
-            && name != std::ffi::OsStr::new(&attempt.state.installer_file)
-        {
-            return Err(format!(
-                "Update cache contains unowned content and was retained: {}",
-                entry.path().display()
-            ));
-        }
-        let metadata = fs::symlink_metadata(entry.path()).map_err(|error| error.to_string())?;
-        if metadata.file_type().is_symlink() || !metadata.is_file() {
-            return Err("Update cache contains a non-regular entry and was retained".into());
-        }
-    }
-    if attempt.installer.exists() {
-        ensure_installer_not_running(&attempt.installer)?;
-        fs::remove_file(&attempt.installer).map_err(|error| error.to_string())?;
-    }
-    fs::remove_file(state_path).map_err(|error| error.to_string())?;
-    fs::remove_dir(attempt.root).map_err(|error| error.to_string())
-}
-
-fn cleanup_attempts(temp_root: &Path, install_dir: &Path, now: SystemTime) {
-    for attempt in attempts_for(temp_root, install_dir) {
-        let should_remove = if attempt.state.state == "installed" {
-            true
-        } else if matches!(attempt.state.state.as_str(), "failed" | "cancelled") {
-            let modified = fs::metadata(attempt.root.join(STATE_FILE))
-                .and_then(|metadata| metadata.modified())
-                .unwrap_or(now);
-            now.duration_since(modified).unwrap_or_default() >= RETENTION
-        } else {
-            false
-        };
-        if should_remove {
-            let _ = remove_owned_attempt(attempt);
-        }
-    }
-}
-
-fn mcp_build_at(install_dir: &Path) -> Result<String, String> {
-    let executable = install_dir.join(if cfg!(windows) {
-        "todolist-mcp.exe"
-    } else {
-        "todolist-mcp"
-    });
-    if !executable.is_file() {
-        return Err("TodoList MCP component is missing".into());
-    }
-    let mut command = Command::new(executable);
-    command.arg("--print-build-identity");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000);
-    }
-    let output = command.output().map_err(|error| error.to_string())?;
-    if !output.status.success() {
-        return Err("TodoList MCP component did not report its build identity".into());
-    }
-    String::from_utf8(output.stdout)
-        .map(|value| value.trim().to_string())
-        .map_err(|_| "TodoList MCP build identity is not UTF-8".to_string())
+        .filter_map(|entry| {
+            let leaf = entry.file_name();
+            let name = leaf.to_str()?;
+            if !name.starts_with("TodoList-") || !name.contains("-updater-") {
+                return None;
+            }
+            let attempt = validate_attempt(&entry.path(), install_dir).ok()?;
+            let expired = match attempt.state.state.as_str() {
+                "installed" => true,
+                "failed" | "cancelled" => {
+                    let modified = fs::metadata(attempt.root.join(STATE_FILE))
+                        .and_then(|metadata| metadata.modified())
+                        .unwrap_or(now);
+                    now.duration_since(modified).unwrap_or_default() >= RETENTION
+                }
+                _ => false,
+            };
+            if expired && remove_owned_attempt(attempt.clone()).is_ok() {
+                return None;
+            }
+            can_retry(&attempt).then_some(attempt)
+        })
+        .max_by(|a, b| a.state.updated_at.cmp(&b.state.updated_at))
 }
 
 #[tauri::command]
-pub fn component_build_status(app: AppHandle) -> Result<ComponentBuildStatus, String> {
+pub async fn component_build_status(app: AppHandle) -> Result<ComponentBuildStatus, String> {
     let desktop_build = build_identity();
-    let mcp_build = mcp_build_at(&current_install_dir(&app)?).ok();
+    let install_dir = current_install_dir(&app)?;
+    let mcp_build = tauri::async_runtime::spawn_blocking(move || {
+        todolist_installer::mcp_build_at(&install_dir)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+    .ok();
     let matches = mcp_build.as_deref() == Some(desktop_build.as_str());
     let message = if matches {
         "主程序与 MCP 来自同一构建。".to_string()
@@ -264,18 +122,24 @@ pub fn component_build_status(app: AppHandle) -> Result<ComponentBuildStatus, St
 }
 
 #[tauri::command]
-pub fn update_recovery_status(app: AppHandle) -> Result<Option<UpdateRecoveryStatus>, String> {
+pub async fn update_recovery_status(
+    app: AppHandle,
+) -> Result<Option<UpdateRecoveryStatus>, String> {
     let install_dir = current_install_dir(&app)?;
-    Ok(
-        latest_recovery(&std::env::temp_dir(), &install_dir).map(|attempt| UpdateRecoveryStatus {
-            attempt_id: attempt.state.attempt_id,
-            version: attempt.state.version,
-            state: attempt.state.state,
-            reason: attempt.state.reason,
-            installer_directory: attempt.root.to_string_lossy().into_owned(),
-            explorer_opened: attempt.state.explorer_opened,
-        }),
-    )
+    tauri::async_runtime::spawn_blocking(move || {
+        recover_attempts(&std::env::temp_dir(), &install_dir, SystemTime::now()).map(|attempt| {
+            UpdateRecoveryStatus {
+                attempt_id: attempt.state.attempt_id,
+                version: attempt.state.version,
+                state: attempt.state.state,
+                reason: attempt.state.reason,
+                installer_directory: attempt.root.to_string_lossy().into_owned(),
+                explorer_opened: attempt.state.explorer_opened,
+            }
+        })
+    })
+    .await
+    .map_err(|error| error.to_string())
 }
 
 fn selected_attempt(app: &AppHandle, attempt_id: &str) -> Result<ValidAttempt, String> {
@@ -286,23 +150,12 @@ fn selected_attempt(app: &AppHandle, attempt_id: &str) -> Result<ValidAttempt, S
     validate_attempt(&std::env::temp_dir().join(attempt_id), &install_dir)
 }
 
-#[cfg(windows)]
-fn ensure_installer_not_running(path: &Path) -> Result<(), String> {
-    use std::os::windows::fs::OpenOptionsExt;
-    let result = fs::OpenOptions::new().write(true).share_mode(0).open(path);
-    result
-        .map(|_| ())
-        .map_err(|_| "安装程序仍在运行，当前不能清理更新包。".to_string())
-}
-
-#[cfg(not(windows))]
-fn ensure_installer_not_running(_path: &Path) -> Result<(), String> {
-    Ok(())
-}
-
 #[tauri::command]
 pub fn retry_update_installer(app: AppHandle, attempt_id: String) -> Result<(), String> {
     let attempt = selected_attempt(&app, &attempt_id)?;
+    if !can_retry(&attempt) {
+        return Err("这个更新包已不适用，请重新检查更新。".into());
+    }
     let mut command = Command::new(&attempt.installer);
     command.args(["/UPDATE", "/P", "/R", "/TODOLIST_AUTO_UPDATE=1"]);
     command.spawn().map_err(|error| error.to_string())?;
@@ -315,10 +168,7 @@ pub fn open_update_installer_location(app: AppHandle, attempt_id: String) -> Res
     let attempt = selected_attempt(&app, &attempt_id)?;
     #[cfg(windows)]
     {
-        Command::new("explorer.exe")
-            .arg(format!("/select,\"{}\"", attempt.installer.display()))
-            .spawn()
-            .map_err(|error| error.to_string())?;
+        todolist_installer::shell::reveal(&attempt.installer)?;
     }
     #[cfg(not(windows))]
     {
@@ -336,26 +186,29 @@ pub fn discard_update_installer(app: AppHandle, attempt_id: String) -> Result<()
     remove_owned_attempt(attempt)
 }
 
-pub fn cleanup_expired_update_attempts(app: &AppHandle) -> Result<(), String> {
-    let install_dir = current_install_dir(app)?;
-    cleanup_attempts(&std::env::temp_dir(), &install_dir, SystemTime::now());
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use tempfile::tempdir;
 
     fn write_attempt(temp_root: &Path, install_dir: &Path, state: &str) -> PathBuf {
-        let root = temp_root.join("TodoList-0.3.0-updater-test");
+        write_versioned_attempt(temp_root, install_dir, state, "999.0.0")
+    }
+
+    fn write_versioned_attempt(
+        temp_root: &Path,
+        install_dir: &Path,
+        state: &str,
+        version: &str,
+    ) -> PathBuf {
+        let root = temp_root.join(format!("TodoList-{version}-updater-test"));
         fs::create_dir_all(&root).unwrap();
-        let installer = root.join("TodoList-0.3.0-installer.exe");
+        let installer = root.join(format!("TodoList-{version}-installer.exe"));
         fs::write(&installer, b"signed fixture bytes").unwrap();
         let marker = UpdateStateFile {
             owner: CACHE_OWNER.into(),
             attempt_id: root.file_name().unwrap().to_string_lossy().into_owned(),
-            version: "0.3.0".into(),
+            version: version.into(),
             installer_file: installer
                 .file_name()
                 .unwrap()
@@ -378,10 +231,10 @@ mod tests {
         let temp = tempdir().unwrap();
         let install = tempdir().unwrap();
         let root = write_attempt(temp.path(), install.path(), "failed");
-        assert!(latest_recovery(temp.path(), install.path()).is_some());
-        assert!(latest_recovery(temp.path(), temp.path()).is_none());
-        fs::write(root.join("TodoList-0.3.0-installer.exe"), b"tampered").unwrap();
-        assert!(latest_recovery(temp.path(), install.path()).is_none());
+        assert!(recover_attempts(temp.path(), install.path(), SystemTime::now()).is_some());
+        assert!(recover_attempts(temp.path(), temp.path(), SystemTime::now()).is_none());
+        fs::write(root.join("TodoList-999.0.0-installer.exe"), b"tampered").unwrap();
+        assert!(recover_attempts(temp.path(), install.path(), SystemTime::now()).is_none());
     }
 
     #[test]
@@ -390,7 +243,7 @@ mod tests {
         let install = tempdir().unwrap();
         let root = write_attempt(temp.path(), install.path(), "cancelled");
         assert_eq!(
-            latest_recovery(temp.path(), install.path())
+            recover_attempts(temp.path(), install.path(), SystemTime::now())
                 .unwrap()
                 .state
                 .state,
@@ -400,7 +253,59 @@ mod tests {
             serde_json::from_slice(&fs::read(root.join(STATE_FILE)).unwrap()).unwrap();
         marker.state = "installing".into();
         fs::write(root.join(STATE_FILE), serde_json::to_vec(&marker).unwrap()).unwrap();
-        assert!(latest_recovery(temp.path(), install.path()).is_none());
+        assert!(recover_attempts(temp.path(), install.path(), SystemTime::now()).is_none());
+    }
+
+    #[test]
+    fn recovery_never_offers_an_obsolete_or_non_release_installer() {
+        let install = tempdir().unwrap();
+        for version in [
+            "0.0.1",
+            env!("CARGO_PKG_VERSION"),
+            "999.0.0-rc.1",
+            "999.0.0+build",
+            "not-a-version",
+        ] {
+            let temp = tempdir().unwrap();
+            let root = write_versioned_attempt(temp.path(), install.path(), "failed", version);
+            assert!(
+                recover_attempts(temp.path(), install.path(), SystemTime::now()).is_none(),
+                "{version}"
+            );
+            assert!(root
+                .join(format!("TodoList-{version}-installer.exe"))
+                .exists());
+            assert!(root.join(STATE_FILE).exists());
+        }
+    }
+
+    #[test]
+    fn one_scan_cleans_expired_and_installed_packages_and_keeps_the_valid_retry() {
+        let temp = tempdir().unwrap();
+        let install = tempdir().unwrap();
+        let expired = write_versioned_attempt(temp.path(), install.path(), "failed", "998.0.0");
+        let installed =
+            write_versioned_attempt(temp.path(), install.path(), "installed", "997.0.0");
+        let retry = write_attempt(temp.path(), install.path(), "cancelled");
+        let now = SystemTime::now();
+        fs::File::options()
+            .write(true)
+            .open(expired.join(STATE_FILE))
+            .unwrap()
+            .set_modified(now - RETENTION - Duration::from_secs(2))
+            .unwrap();
+        let selected = recover_attempts(temp.path(), install.path(), now).unwrap();
+        assert_eq!(selected.root, retry);
+        assert_eq!(selected.state.state, "cancelled");
+        assert!(!expired.exists());
+        assert!(!installed.exists());
+        assert!(retry.join(STATE_FILE).is_file());
+        assert_eq!(
+            recover_attempts(temp.path(), install.path(), now)
+                .unwrap()
+                .root,
+            retry
+        );
     }
 
     #[test]
@@ -408,7 +313,7 @@ mod tests {
         let temp = tempdir().unwrap();
         let install = tempdir().unwrap();
         let root = write_attempt(temp.path(), install.path(), "installed");
-        cleanup_attempts(temp.path(), install.path(), SystemTime::now());
+        recover_attempts(temp.path(), install.path(), SystemTime::now());
         assert!(!root.exists());
     }
 
@@ -418,9 +323,9 @@ mod tests {
         let install = tempdir().unwrap();
         let root = write_attempt(temp.path(), install.path(), "installed");
         fs::write(root.join("keep-me.txt"), b"unrelated").unwrap();
-        cleanup_attempts(temp.path(), install.path(), SystemTime::now());
+        recover_attempts(temp.path(), install.path(), SystemTime::now());
         assert!(root.join("keep-me.txt").exists());
-        assert!(root.join("TodoList-0.3.0-installer.exe").exists());
+        assert!(root.join("TodoList-999.0.0-installer.exe").exists());
         assert!(root.join(STATE_FILE).exists());
     }
 
@@ -429,8 +334,8 @@ mod tests {
         let temp = tempdir().unwrap();
         let install = tempdir().unwrap();
         let root = write_attempt(temp.path(), install.path(), "installed");
-        fs::remove_file(root.join("TodoList-0.3.0-installer.exe")).unwrap();
-        cleanup_attempts(temp.path(), install.path(), SystemTime::now());
+        fs::remove_file(root.join("TodoList-999.0.0-installer.exe")).unwrap();
+        recover_attempts(temp.path(), install.path(), SystemTime::now());
         assert!(!root.exists());
     }
 }

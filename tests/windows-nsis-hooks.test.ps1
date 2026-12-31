@@ -4,11 +4,13 @@ $appVersion = [string]((Get-Content -LiteralPath (Join-Path $projectRoot 'packag
 $expectedProductionBuild = "todolist/$appVersion/production"
 $sourceHarness = Join-Path $PSScriptRoot 'fixtures\windows-installer-hooks-harness.nsi'
 $sourceHooks = Join-Path $projectRoot 'src-tauri\windows\installer-hooks.nsh'
-$sourceCoordinator = Join-Path $projectRoot 'src-tauri\windows\install-coordinator.ps1'
-$productionMain = Join-Path $projectRoot 'target\package-build\release\todolist-desktop.exe'
-$productionMcp = Join-Path $projectRoot 'target\package-build\release\todolist-mcp.exe'
+$sourceCoordinator = Join-Path $projectRoot 'target\installer-acceptance\release\todolist-install-coordinator.exe'
+$productionMain = Join-Path $projectRoot 'target\installer-acceptance\release\todolist-desktop.exe'
+$productionMcp = Join-Path $projectRoot 'target\installer-acceptance\release\todolist-mcp.exe'
 $developmentMcp = Join-Path $projectRoot 'src-tauri\binaries\todolist-mcp-x86_64-pc-windows-msvc.exe'
-$makensis = Join-Path $env:LOCALAPPDATA 'tauri\NSIS\makensis.exe'
+$makensis = Join-Path $projectRoot 'target\installer-acceptance\.tauri\NSIS\makensis.exe'
+if (-not (Test-Path -LiteralPath $makensis)) { $makensis = Join-Path $env:LOCALAPPDATA 'tauri\NSIS-3.13\makensis.exe' }
+if (-not (Test-Path -LiteralPath $makensis)) { $makensis = Join-Path $env:LOCALAPPDATA 'tauri\NSIS\makensis.exe' }
 $systemTemp = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd([IO.Path]::DirectorySeparatorChar)
 $testRoot = Join-Path $systemTemp ('todolist-nsis-hooks-' + [Guid]::NewGuid().ToString('N'))
 $originalTemp = $env:TEMP
@@ -19,7 +21,6 @@ $originalExplorerLog = $env:TODOLIST_INSTALLER_TEST_EXPLORER_LOG
 $originalErrorPath = $env:TODOLIST_INSTALLER_TEST_ERROR_PATH
 $originalFault = $env:TODOLIST_INSTALLER_TEST_FAULT
 $ownedInstallerProcesses = @()
-$helperRoots = @()
 
 function Assert-True([bool]$Condition, [string]$Message) {
     if (-not $Condition) { throw "ASSERTION FAILED: $Message" }
@@ -46,7 +47,7 @@ function Assert-DirectTempChild([string]$Path, [string]$Parent, [string]$Prefix)
 function Copy-FixtureSource([string]$FixtureRoot) {
     $fixtureHarness = Join-Path $FixtureRoot 'tests\fixtures\windows-installer-hooks-harness.nsi'
     $fixtureHooks = Join-Path $FixtureRoot 'src-tauri\windows\installer-hooks.nsh'
-    $fixtureCoordinator = Join-Path $FixtureRoot 'src-tauri\windows\install-coordinator.ps1'
+    $fixtureCoordinator = Join-Path $FixtureRoot 'src-tauri\binaries\todolist-install-coordinator-x86_64-pc-windows-msvc.exe'
     $fixtureMain = Join-Path $FixtureRoot 'target\installer-acceptance\release\todolist-desktop.exe'
     $fixtureMcp = Join-Path $FixtureRoot 'src-tauri\binaries\todolist-mcp-x86_64-pc-windows-msvc.exe'
     foreach ($directory in @(
@@ -148,7 +149,7 @@ try {
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $successInstall '.todolist-install-transaction'))) 'success harness left the transaction directory'
 
     Wait-Until { -not (Test-Path -LiteralPath $successAttempt) } 30000 'success updater cache was not removed after the real installer exited'
-    Wait-Until { (Read-Trace $successTrace | Where-Object { $_ -like 'helper-removed|*' }).Count -eq 1 } 30000 'cleanup helper did not report self-removal'
+    Wait-Until { @(Read-Trace $successTrace | Where-Object { $_ -like 'cache-removed|*' }).Count -eq 1 } 30000 'native worker did not report post-exit cache removal'
     $successLines = Read-Trace $successTrace
     foreach ($mode in @('Prepare', 'Verify', 'Commit', 'Cleanup')) {
         Assert-True (($successLines | Where-Object { $_ -like "mode=$mode|*" }).Count -eq 1) "real hook trace did not contain exactly one $mode invocation"
@@ -160,10 +161,15 @@ try {
     Assert-True ($commitInstallerPid -gt 0 -and $commitInstallerPid -eq $successProcess.Id) 'Commit did not receive the real nonzero NSIS process id'
     Assert-True ($cleanupInstallerPid -eq $successProcess.Id) 'Cleanup did not wait on the same NSIS process id'
     Assert-True (($successLines | Where-Object { $_ -like 'cache-removed|*' }).Count -eq 1) 'real success hook did not report owned cache removal'
-    $helperLine = $successLines | Where-Object { $_ -like 'helper-started|*' } | Select-Object -First 1
-    $helperRoot = Get-TraceField $helperLine 'root'
-    $helperRoots += Assert-DirectTempChild $helperRoot ([IO.Path]::GetFullPath($fixtureTemp).TrimEnd([IO.Path]::DirectorySeparatorChar)) 'TodoList-update-cleanup-'
-    Assert-True (-not (Test-Path -LiteralPath $helperRoot)) 'cleanup helper directory survived success'
+    $worker = $successLines | Where-Object { $_ -like 'cleanup-started|*' } | Select-Object -First 1
+    $workerPid = [int](Get-TraceField $worker 'workerPid')
+    Assert-True ($workerPid -gt 0 -and $workerPid -eq [int](Get-TraceField $cleanupLine 'processPid')) 'the verified desktop did not perform cleanup'
+    $stage = Get-TraceField $commitLine 'stage'
+    Assert-True (-not [string]::IsNullOrWhiteSpace($stage)) 'missing NSIS stage trace'
+    Assert-True (-not (Test-Path -LiteralPath $stage)) 'native NSIS staging directory survived installer exit'
+    Assert-True (@(Get-ChildItem -LiteralPath $fixtureTemp -Filter 'TodoList-update-cleanup-*' -Force).Count -eq 0) 'unexpected temporary cleanup helper'
+    Assert-True ((Get-TestSha256 (Join-Path $successInstall 'todolist-desktop.exe')) -eq (Get-TestSha256 $productionMain)) 'installed GUI bytes differ'
+    Assert-True ((Get-TestSha256 (Join-Path $successInstall 'todolist-mcp.exe')) -eq (Get-TestSha256 $productionMcp)) 'installed MCP bytes differ'
     Assert-True (-not (Test-Path -LiteralPath $successExplorer)) 'successful install unexpectedly requested Explorer'
 
     $failureInstall = Join-Path $resolvedTestRoot 'failure-install'
@@ -195,6 +201,7 @@ try {
     Assert-True (Test-Path -LiteralPath $failureInstaller -PathType Leaf) 'failed hook did not retain its owned installer'
     $failureState = Get-Content -LiteralPath (Join-Path $failureAttempt '.todolist-update-state.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     Assert-True ($failureState.state -eq 'failed') 'real failed hook did not record failed state'
+    Assert-True ($failureState.reason -match 'after-first-move-before-state') 'NSIS lost the original failure detail'
     Assert-True $failureState.explorerOpened 'real failed hook did not record the Explorer action'
     Assert-True (@(Get-Content -LiteralPath $failureExplorer -Encoding UTF8).Count -eq 1) 'real failed hook did not record exactly one Explorer action'
     $failureLines = Read-Trace $failureTrace
@@ -202,7 +209,7 @@ try {
     Assert-True (($failureLines | Where-Object { $_ -like 'mode=Fail|*' }).Count -eq 1) 'failed hook did not invoke Fail once'
     Assert-True (($failureLines | Where-Object { $_ -like 'mode=Verify|*' -or $_ -like 'mode=Commit|*' }).Count -eq 0) 'failed hook advanced past Prepare'
 
-    Write-Output "Real NSIS hook acceptance passed: successPid=$($successProcess.Id), commitInstallerPid=$commitInstallerPid, cleanupInstallerPid=$cleanupInstallerPid, installedMcp=$installedIdentity, cacheRemoved=$(-not (Test-Path -LiteralPath $successAttempt)), helperRemoved=$(-not (Test-Path -LiteralPath $helperRoot)), failureExit=$($failureProcess.ExitCode), explorerActions=1, rollbackPreserved=true."
+    Write-Output "Real NSIS hook acceptance passed: successPid=$($successProcess.Id), commitInstallerPid=$commitInstallerPid, cleanupInstallerPid=$cleanupInstallerPid, installedMcp=$installedIdentity, cacheRemoved=$(-not (Test-Path -LiteralPath $successAttempt)), workerPid=$workerPid, stageRemoved=$(-not (Test-Path -LiteralPath $stage)), failureExit=$($failureProcess.ExitCode), explorerActions=1, rollbackPreserved=true."
 } finally {
     $env:TEMP = $originalTemp
     $env:TMP = $originalTmp
@@ -214,16 +221,6 @@ try {
 
     foreach ($process in $ownedInstallerProcesses) {
         if ($process -and -not $process.HasExited) { Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue }
-    }
-    foreach ($helperRoot in $helperRoots) {
-        if ([string]::IsNullOrWhiteSpace($helperRoot)) { continue }
-        $helperLeaf = Split-Path -Leaf $helperRoot
-        $helperParent = Split-Path -Parent ([IO.Path]::GetFullPath($helperRoot))
-        if ($helperLeaf.StartsWith('TodoList-update-cleanup-', [StringComparison]::OrdinalIgnoreCase) -and
-            [string]::Equals($helperParent, [IO.Path]::GetFullPath((Join-Path $testRoot 'temp')).TrimEnd([IO.Path]::DirectorySeparatorChar), [StringComparison]::OrdinalIgnoreCase) -and
-            (Test-Path -LiteralPath $helperRoot)) {
-            Remove-Item -LiteralPath $helperRoot -Recurse -Force -ErrorAction SilentlyContinue
-        }
     }
     Start-Sleep -Milliseconds 300
     if (Test-Path -LiteralPath $testRoot) {

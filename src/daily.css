@@ -70,7 +70,7 @@
   font-size: .94em; font-weight: 500;
 }
 .rail-heading svg { width: 1.2em; height: 1.2em; }
-.rail-projects { padding-top: 2px; flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: none; }
+.rail-projects { padding-top: 2px; flex: 1; min-height: 0; overflow: auto; overflow-anchor: none; overscroll-behavior: contain; scrollbar-width: none; }
 .rail-projects::-webkit-scrollbar { display: none; }
 .rail-project + .rail-project { margin-top: calc(17 * var(--u)); }
 .rail-folder { display: flex; align-items: center; height: calc(42 * var(--u)); border-radius: 9px; }
@@ -91,10 +91,16 @@
 .rail-menu button:focus-visible { background: #f3f3f3; }
 .rail-menu button:last-child { color: #bb2319; }
 .rail-menu button:last-child:is(:hover, :focus-visible) { background: #fdf1f0; }
-.rail-task {
+.rail-task, .rail-task-toggle {
   justify-content: flex-start; gap: calc(12 * var(--u)); width: 100%; min-height: max(30px, calc(37 * var(--u)));
   padding: 0 calc(7 * var(--u)) 0 calc(36 * var(--u)); font-size: max(14px, calc(17 * var(--u)));
 }
+.rail-task.is-done, .rail-task.is-done svg, .rail-task-toggle, .rail-task-toggle svg { color: var(--muted); }
+.rail-task.is-done span { text-decoration: line-through; }
+.rail-task-toggle { column-gap: 0; }
+.rail-task-toggle small { font-size: .92em; }
+.rail-task-toggle svg { width: 1.08em; height: 1.08em; margin-right: calc(12 * var(--u)); }
+.rail-task-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
 .rail-task svg { width: 1.08em; height: 1.08em; }
 .rail-task small { flex: none; color: var(--muted); margin-left: auto; font-size: .86em; font-variant-numeric: tabular-nums; }
 .rail-empty { margin-top: 5px; font-size: .88em; color: var(--muted); }
@@ -443,12 +449,12 @@
   .rail-heading { flex-basis: 26px; margin-top: 8px; }
   .rail-links { margin-top: 12px; }
   .rail-folder { height: 29px; }
-  .rail-task { min-height: 26px; }
+  .rail-task, .rail-task-toggle { min-height: 26px; }
 }
 @media (max-width: 840px) {
   .daily-shell:not(.rail-closed):not(.detail-open) { --rail: 206px; }
   .day-project { font-size: 12px; }
-  .rail-task { padding-left: 24px; }
+  .rail-task, .rail-task-toggle { padding-left: 24px; }
 }
 @media (max-width: 720px) {
   .daily-shell { grid-template-columns: minmax(0, 1fr); }

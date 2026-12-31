@@ -44,6 +44,7 @@ function createRuntime(): SoftwareUpdateRuntime {
 }
 
 type SoftwareUpdateContextValue = SoftwareUpdateSnapshot & {
+  loadComponentStatus: SoftwareUpdateManager["loadComponentStatus"];
   checkForUpdate: SoftwareUpdateManager["checkForUpdate"];
   checkIfStale: SoftwareUpdateManager["checkIfStale"];
   downloadAndInstall: SoftwareUpdateManager["downloadAndInstall"];
@@ -85,6 +86,7 @@ export function SoftwareUpdateProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<SoftwareUpdateContextValue>(() => ({
     ...snapshot,
+    loadComponentStatus: manager.loadComponentStatus,
     checkForUpdate: manager.checkForUpdate,
     checkIfStale: manager.checkIfStale,
     downloadAndInstall: manager.downloadAndInstall,
@@ -103,7 +105,10 @@ export function useSoftwareUpdate() {
 }
 
 export function SoftwareUpdateCard() {
-  return <SoftwareUpdatePanel update={useSoftwareUpdate()} />;
+  const update = useSoftwareUpdate();
+  const { loadComponentStatus } = update;
+  useEffect(() => { void loadComponentStatus(); }, [loadComponentStatus]);
+  return <SoftwareUpdatePanel update={update} />;
 }
 
 function updateButtonLabel({ phase, progress }: SoftwareUpdateSnapshot) {

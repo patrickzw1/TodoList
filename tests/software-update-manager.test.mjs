@@ -61,6 +61,52 @@ test("Settings only advertises a currently available application update", () => 
   }
 });
 
+test("startup checks updates and recovery without starting MCP until Settings requests its status", async () => {
+  let probes = 0, checks = 0;
+  const status = { desktopBuild: "1.0.0", mcpBuild: "1.0.0", matches: true, message: "ok" };
+  const recovery = { version: "1.0.1", state: "cancelled", attemptId: "attempt" };
+  const manager = createSoftwareUpdateManager({
+    desktop: true, buildVersion: "1.0.0",
+    getComponentStatus: async () => { probes++; return status; },
+    getRecovery: async () => recovery,
+    check: async () => { checks++; return checkResult(null); },
+  });
+  await manager.initialize();
+  assert.equal(probes, 0);
+  assert.equal(checks, 1);
+  assert.equal(manager.getSnapshot().recovery, recovery);
+  assert.equal(manager.getSnapshot().componentStatus, null);
+  await Promise.all([manager.loadComponentStatus(), manager.loadComponentStatus()]);
+  assert.equal(probes, 1);
+  assert.deepEqual(manager.getSnapshot().componentStatus, status);
+  await manager.loadComponentStatus();
+  assert.equal(probes, 1);
+  await manager.dispose();
+});
+
+test("component checks can retry after failure and never publish after disposal", async () => {
+  let probes = 0, finish;
+  const pending = new Promise((resolve) => { finish = resolve; });
+  const manager = createSoftwareUpdateManager({
+    desktop: true, buildVersion: "1.0.0",
+    async getComponentStatus() {
+      if (++probes === 1) throw new Error("probe unavailable");
+      return pending;
+    },
+  });
+  await manager.initialize();
+  await manager.loadComponentStatus();
+  assert.equal(manager.getSnapshot().componentStatus, null);
+  const late = manager.loadComponentStatus();
+  assert.equal(probes, 2);
+  await manager.dispose();
+  finish({ matches: false, message: "stale" });
+  await late;
+  assert.equal(manager.getSnapshot().componentStatus, null);
+  await manager.loadComponentStatus();
+  assert.equal(probes, 2);
+});
+
 test("browser preview reports the build version without accessing the desktop update source", async () => {
   let checks = 0;
   const manager = createSoftwareUpdateManager({

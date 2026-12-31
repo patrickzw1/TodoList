@@ -670,11 +670,23 @@ function MainApp() {
     }
   };
 
+  // The integration page performs its own refresh. A slow startup check must
+  // never overwrite a newer result from that page.
+  const checkIntegrations = loaded && !integrationStatus && view.kind !== "integration";
   useEffect(() => {
+    if (!checkIntegrations) return;
+    let active = true;
     void readAIIntegrationStatuses()
-      .then((statuses) => statuses.forEach(acceptIntegrationStatus))
-      .catch((error) => setIntegrationError(error instanceof Error ? error.message : String(error)));
-  }, [acceptIntegrationStatus]);
+      .then((statuses) => {
+        if (!active) return;
+        setIntegrationStatus(statuses);
+        setIntegrationError("");
+      })
+      .catch((error) => {
+        if (active) setIntegrationError(error instanceof Error ? error.message : String(error));
+      });
+    return () => { active = false; };
+  }, [checkIntegrations]);
 
   const cancelOutsideClose = useCallback(() => {
     if (outsideCloseTimer.current !== null) {

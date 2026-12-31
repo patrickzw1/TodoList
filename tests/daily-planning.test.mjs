@@ -32,16 +32,27 @@ test("quick notes split after the first nonempty line and keep paragraph breaks"
   ]) assert.deepEqual(splitCapture(value), { title, description }, JSON.stringify(value));
 });
 
-test("sidebar selects only the two most recent open tasks in stable order for each project", () => {
+test("sidebar groups every unarchived task, open before done, preserving ties per project", () => {
   const latest = "2026-12-27T12:00:00Z", older = "2026-12-26T12:00:00Z";
   const items = [task("initial"), task("old", { updatedAt: older }), task("a1", { updatedAt: latest }),
     task("archived", { archived: true, updatedAt: latest }), task("done", { status: "done", updatedAt: latest }),
     task("a2", { createdAt: latest }), task("a3", { updatedAt: latest }),
     task("b1", { projectId: "b" }), task("b2", { projectId: "b", updatedAt: older })];
   const grouped = recentByProject(items);
-  assert.deepEqual(grouped.get("a").map((x) => x.task.id), ["a1", "a2"]);
+  assert.deepEqual(grouped.get("a").map((x) => x.task.id), ["a1", "a2", "a3", "old", "initial", "done"]);
   assert.deepEqual(grouped.get("b").map((x) => x.task.id), ["b2", "b1"]);
   assert.equal(grouped.get("b")[1].updated, null);
+});
+
+test("sidebar keeps all project sizes including a completed-only project without changing workspace order", () => {
+  for (const count of [0, 1, 2, 3, 4, 5, 6, 60]) {
+    const list = Array.from({ length: count }, (_, n) => task("t" + n, { status: "done" }));
+    const original = list.map(id);
+    const grouped = recentByProject([...list, task("hidden", { projectId: "b", archived: true })]);
+    assert.deepEqual((grouped.get("a") ?? []).map((row) => row.task.id), original, "count=" + count);
+    assert.equal(grouped.has("b"), false);
+    assert.deepEqual(list.map(id), original);
+  }
 });
 
 test("capture keeps a multiline description and both file sections in one planned task", () => {

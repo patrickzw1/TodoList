@@ -1332,7 +1332,7 @@ fn status_for(paths: &Paths) -> Status {
     })
 }
 #[tauri::command]
-pub fn ai_integration_status(
+pub async fn ai_integration_status(
     client: Client,
     locations: Option<Locations>,
 ) -> Result<Status, String> {
@@ -1357,7 +1357,11 @@ pub fn ai_integration_status(
             "开发版只使用项目内 todolist_dev 与独立开发库；日常集成请在安装版配置。".into();
         return Ok(status);
     }
-    paths(client, locations).map(|p| status_for(&p))
+    // Probing PATH, reading client configs and checking managed files can block
+    // on slow disks. Keep these reads off the window and async runtime threads.
+    tauri::async_runtime::spawn_blocking(move || paths(client, locations).map(|p| status_for(&p)))
+        .await
+        .map_err(|error| error.to_string())?
 }
 #[tauri::command]
 pub fn configure_ai_integration(
@@ -2278,13 +2282,13 @@ mod tests {
             Client::DeepseekHarness,
             Client::Antigravity,
         ] {
-            let status = ai_integration_status(
+            let status = tauri::async_runtime::block_on(ai_integration_status(
                 client,
                 Some(Locations {
                     config_path: Some("bad path".into()),
                     skill_path: None,
                 }),
-            )
+            ))
             .unwrap();
             assert_eq!(status.state, "development");
             assert!(!status.can_configure);

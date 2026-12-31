@@ -3961,7 +3961,7 @@ checksum = "61c41af27dd6d1e27b1b16b489db798443478cef1f06a660c96db617ba5de3b1"
 
 [[package]]
 name = "task-core"
-version = "0.2.28"
+version = "0.2.29"
 dependencies = [
  "chrono",
  "serde",
@@ -3970,7 +3970,7 @@ dependencies = [
 
 [[package]]
 name = "task-diagnostics"
-version = "0.2.28"
+version = "0.2.29"
 dependencies = [
  "serde",
  "serde_json",
@@ -3980,7 +3980,7 @@ dependencies = [
 
 [[package]]
 name = "task-store-sqlite"
-version = "0.2.28"
+version = "0.2.29"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -4426,7 +4426,7 @@ checksum = "1f3ccbac311fea05f86f61904b462b55fb3df8837a366dfc601a0161d0532f20"
 
 [[package]]
 name = "todolist-desktop"
-version = "0.2.28"
+version = "0.2.29"
 dependencies = [
  "base64 0.22.1",
  "dirs",
@@ -4447,14 +4447,27 @@ dependencies = [
  "tauri-plugin-process",
  "tauri-plugin-updater",
  "tempfile",
+ "todolist-installer",
  "tokio",
  "toml_edit 0.22.24",
  "uuid",
 ]
 
 [[package]]
+name = "todolist-installer"
+version = "0.2.29"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "todolist-mcp"
-version = "0.2.28"
+version = "0.2.29"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

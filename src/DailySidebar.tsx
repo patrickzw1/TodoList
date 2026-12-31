@@ -1,11 +1,11 @@
 import {
-  CalendarBlank, CaretDown, CaretLeft, CaretRight, Circle, DotsThree, Folder, Gear, MagnifyingGlass, PencilSimple, Plus,
+  CalendarBlank, CaretDown, CaretLeft, CaretRight, CheckCircle, Circle, DotsThree, Folder, Gear, MagnifyingGlass, PencilSimple, Plus,
   Sidebar, Sparkle, NotePencil, Stack, Trash, Tray,
 } from "@phosphor-icons/react";
 import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Workspace } from "./types";
 import type { SoftwareUpdateSnapshot } from "./software-update-manager";
-import { dayOffset, recentByProject } from "./daily-planning";
+import { dayOffset, recentByProject, type SidebarTask } from "./daily-planning";
 import { localIsoDate } from "./date-utils";
 import type { TaskListView } from "./task-filtering";
 
@@ -23,18 +23,63 @@ const links = [
   { kind: "all", label: "全部任务", icon: Stack },
 ] as const;
 
+const previewSize = 5;
+const timeFormat = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+
 function recentLabel(timestamp: string | null, today: string) {
   if (!timestamp) return "";
   const date = new Date(timestamp);
   const day = localIsoDate(date);
-  if (day === today) return timestampLabel(date);
+  if (day === today) return timeFormat.format(date);
   if (day === dayOffset(today, -1)) return "昨天";
   if (day > dayOffset(today, -7) && day < today) return "周" + "日一二三四五六"[date.getDay()];
   return (date.getMonth() + 1) + "/" + date.getDate();
 }
 
-function timestampLabel(date: Date) {
-  return date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+function ProjectTasks({ name, tasks, today, selectedId, expanded, onSelect }: {
+  name: string; tasks: SidebarTask[]; today: string; selectedId: string | null; expanded: boolean;
+  onSelect: (id: string, opener: HTMLElement) => void;
+}) {
+  const [showAll, setShowAll] = useState(false);
+  const listId = useId();
+  const firstExtra = useRef<HTMLButtonElement>(null);
+  const more = useRef<HTMLButtonElement>(null);
+  const moveFocus = useRef(false);
+  useLayoutEffect(() => {
+    if (!moveFocus.current) return;
+    moveFocus.current = false;
+    const target = showAll ? firstExtra.current : more.current;
+    if (!target) return;
+    target.focus({ preventScroll: true });
+    const project = target.closest<HTMLElement>(".rail-project");
+    const rail = project?.parentElement;
+    // Keep the folder name in view when the whole group fits. For longer
+    // lists, anchor on the first newly available task or the restored toggle.
+    const anchor = project && rail && project.offsetHeight <= rail.clientHeight ? project : target;
+    anchor.scrollIntoView({ block: "nearest" });
+  }, [showAll]);
+  if (!expanded || tasks.length === 0) return null;
+  const visible = showAll ? tasks : tasks.slice(0, previewSize);
+  const action = showAll ? "收起" : "展开全部";
+  return <>
+    <div id={listId}>
+      {visible.map(({ task, updated }, index) => {
+        const done = task.status === "done";
+        return <button key={task.id} type="button" className={"rail-task" + (done ? " is-done" : "")}
+          ref={index === previewSize ? firstExtra : undefined}
+          aria-label={done ? task.title + "，已完成" : task.title} aria-expanded={selectedId === task.id}
+          title={task.title} onClick={(event) => onSelect(task.id, event.currentTarget)}>
+          {done ? <CheckCircle /> : <Circle />}<span>{task.title}</span><small>{recentLabel(updated, today)}</small>
+        </button>;
+      })}
+    </div>
+    {tasks.length > previewSize && <button ref={more} className="rail-task-toggle" type="button"
+      aria-label={action + "“" + name + "”的任务，共 " + tasks.length + " 条"}
+      aria-expanded={showAll} aria-controls={listId}
+      onClick={() => { moveFocus.current = true; setShowAll(!showAll); }}>
+      <CaretDown />{action}{!showAll && <small>（共 {tasks.length} 条）</small>}
+    </button>}
+  </>;
 }
 
 type MenuAnchor = { id: string; trigger: HTMLButtonElement; last: boolean };
@@ -173,10 +218,8 @@ export function DailySidebar({
             {opened && <ProjectMenu id={menuId} anchor={menu} dismiss={dismiss}
               edit={() => onEditProject(project.id)} remove={() => onDeleteProject(project.id)} />}
           </div>
-          {expanded && tasks.map(({ task, updated }) => <button key={task.id} type="button" className="rail-task"
-            aria-expanded={selectedId === task.id} title={task.title} onClick={(event) => onSelect(task.id, event.currentTarget)}>
-            <Circle /><span>{task.title}</span><small>{recentLabel(updated, today)}</small>
-          </button>)}
+          <ProjectTasks name={project.name} tasks={tasks} today={today} selectedId={selectedId}
+            expanded={expanded} onSelect={onSelect} />
         </div>;
       })}
       {!workspace.projects.length && <button className="rail-empty" onClick={onCreateProject}><Plus />创建第一个项目</button>}

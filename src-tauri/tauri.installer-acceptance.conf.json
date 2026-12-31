@@ -2,9 +2,9 @@
   "productName": "TodoList Installer Acceptance",
   "identifier": "app.todolist.desktop.installer-acceptance",
   "build": {
-    "features": ["production"],
-    "beforeDevCommand": "npm run build:sidecar -- --production && npm run dev",
-    "beforeBuildCommand": "npm run build:sidecar -- --production && npm run build"
+    "features": ["production", "installer-acceptance"],
+    "beforeDevCommand": "npm run build:sidecar -- --production --installer-acceptance && npm run dev",
+    "beforeBuildCommand": "npm run build:sidecar -- --production --installer-acceptance && npm run build"
   },
   "app": {
     "windows": [{

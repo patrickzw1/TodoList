@@ -233,6 +233,12 @@ Function PageReinstall
 
   nsis_tauri_utils::SemverCompare "${VERSION}" $R0
   Pop $R0
+  ; Upgrades and repairs replace TodoList's own files transactionally. Calling
+  ; a previous NSIS uninstaller first would also run that version's old hooks.
+  ${If} $WixMode <> 1
+  ${AndIf} $R0 >= 0
+    Abort
+  ${EndIf}
   ; Reinstalling the same version
   ${If} $R0 = 0
     StrCpy $R1 "$(alreadyInstalledLong)"

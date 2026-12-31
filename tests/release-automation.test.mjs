@@ -17,6 +17,7 @@ test("version sync changes only owned version fields and preserves registry pack
     ["crates/task-diagnostics/Cargo.toml", "task-diagnostics"],
     ["crates/task-store-sqlite/Cargo.toml", "task-store-sqlite"],
     ["crates/todolist-mcp/Cargo.toml", "todolist-mcp"],
+    ["crates/todolist-installer/Cargo.toml", "todolist-installer"],
   ];
   try {
     await mkdir(join(root, "src-tauri"), { recursive: true });
@@ -24,6 +25,7 @@ test("version sync changes only owned version fields and preserves registry pack
     await mkdir(join(root, "crates/task-diagnostics"), { recursive: true });
     await mkdir(join(root, "crates/task-store-sqlite"), { recursive: true });
     await mkdir(join(root, "crates/todolist-mcp/src"), { recursive: true });
+    await mkdir(join(root, "crates/todolist-installer"), { recursive: true });
     await writeFile(join(root, "package.json"), `${JSON.stringify({ name: "todolist", version: currentVersion }, null, 2)}\n`);
     await writeFile(join(root, "package-lock.json"), `${JSON.stringify({
       name: "todolist",
@@ -61,6 +63,10 @@ name = "todolist-mcp"
 version = "0.2.12"
 
 [[package]]
+name = "todolist-installer"
+version = "0.2.12"
+
+[[package]]
 name = "wasip2"
 version = "1.0.4+wasi-0.2.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -76,7 +82,7 @@ checksum = "1b70935747edd64d89de3efa29d73789b806c15798f8e7dca4d8ac356b50ce70"
     await writeFile(join(root, "crates/todolist-mcp/src/lib.rs"), `#[tool_handler(\n    name = "todolist",\n    version = "${currentVersion}",\n    instructions = "fixture"\n)]\nimpl ServerHandler for TodoMcpServer {}\n`);
 
     const result = await syncVersion({ root, version: nextVersion });
-    assert.equal(result.changedFiles.length, 10);
+    assert.equal(result.changedFiles.length, 11);
     assert.ok(result.changedFiles.includes(join(root, "crates/task-diagnostics/Cargo.toml")));
     assert.equal(JSON.parse(await readFile(join(root, "package.json"), "utf8")).version, nextVersion);
     const packageLock = JSON.parse(await readFile(join(root, "package-lock.json"), "utf8"));
@@ -133,10 +139,11 @@ test("release verifier accepts matching signed assets and rejects tampering", as
     await mkdir(join(root, "crates/task-core"), { recursive: true });
     await mkdir(join(root, "crates/task-store-sqlite"), { recursive: true });
     await mkdir(join(root, "crates/todolist-mcp"), { recursive: true });
+    await mkdir(join(root, "crates/todolist-installer"), { recursive: true });
     await mkdir(bundle, { recursive: true });
     await writeFile(join(root, "package.json"), JSON.stringify({ version }));
     await writeFile(join(root, "src-tauri/tauri.conf.json"), JSON.stringify({ version }));
-    for (const path of ["src-tauri/Cargo.toml", "crates/task-core/Cargo.toml", "crates/task-store-sqlite/Cargo.toml", "crates/todolist-mcp/Cargo.toml"]) {
+    for (const path of ["src-tauri/Cargo.toml", "crates/task-core/Cargo.toml", "crates/task-store-sqlite/Cargo.toml", "crates/todolist-mcp/Cargo.toml", "crates/todolist-installer/Cargo.toml"]) {
       await writeFile(join(root, path), `[package]\nname = "fixture"\nversion = "${version}"\n\n[dependencies]\n`);
     }
 

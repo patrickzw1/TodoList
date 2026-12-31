@@ -85,16 +85,14 @@ function assertNoPrivateBuildPath(content, label) {
   }
 }
 
-function runIdentityChecks(desktopPath, mcpPath, version) {
+function runIdentityChecks(coordinatorPath, mcpPath, version) {
   assert.equal(process.platform, "win32", "Executable identity checks require Windows");
-  const versionProbe = spawnSync(
-    "powershell.exe",
-    ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "[Console]::Out.Write((Get-Item -LiteralPath $env:TODOLIST_RELEASE_DESKTOP).VersionInfo.ProductVersion)"],
-    { env: { ...process.env, TODOLIST_RELEASE_DESKTOP: desktopPath }, encoding: "utf8", windowsHide: true, timeout: 10_000 },
-  );
-  if (versionProbe.error) throw new Error(`Desktop version probe could not start: ${versionProbe.error.message}`);
-  assert.equal(versionProbe.status, 0, `Desktop version probe failed: ${(versionProbe.stderr ?? "").trim()}`);
-  assert.equal(versionProbe.stdout.trim(), version, "Desktop product version does not match package.json");
+  const versionProbe = spawnSync(coordinatorPath, ["--verify-release-payload"], {
+    encoding: "utf8", windowsHide: true, timeout: 10_000,
+  });
+  if (versionProbe.error) throw new Error(`Native version probe could not start: ${versionProbe.error.message}`);
+  assert.equal(versionProbe.status, 0, `Release component verification failed: ${(versionProbe.stderr ?? "").trim()}`);
+  assert.equal(versionProbe.stdout.trim(), version, "Native installer and desktop versions must match package.json");
 
   const identityProbe = spawnSync(mcpPath, ["--print-build-identity"], { encoding: "utf8", windowsHide: true, timeout: 10_000 });
   if (identityProbe.error) throw new Error(`MCP identity probe could not start: ${identityProbe.error.message}`);
@@ -125,7 +123,7 @@ export async function verifyRelease({ root, tag, repository, verifyExecutables =
   const developmentConfig = JSON.parse(await readFile(join(root, "src-tauri", "tauri.conf.json"), "utf8"));
   const releaseConfig = JSON.parse(await readFile(join(root, "src-tauri", "tauri.release.conf.json"), "utf8"));
   assert.equal(developmentConfig.version, version, "Tauri version does not match package.json");
-  for (const cargoToml of ["src-tauri/Cargo.toml", "crates/task-core/Cargo.toml", "crates/task-store-sqlite/Cargo.toml", "crates/todolist-mcp/Cargo.toml"]) {
+  for (const cargoToml of ["src-tauri/Cargo.toml", "crates/task-core/Cargo.toml", "crates/task-store-sqlite/Cargo.toml", "crates/todolist-mcp/Cargo.toml", "crates/todolist-installer/Cargo.toml"]) {
     const cargoVersion = packageVersionFromCargoToml(await readFile(join(root, cargoToml), "utf8"), cargoToml);
     assert.equal(cargoVersion, version, `${cargoToml} version does not match package.json`);
   }
@@ -166,14 +164,19 @@ export async function verifyRelease({ root, tag, repository, verifyExecutables =
   const desktopPath = join(root, "target", "package-build", "release", "todolist-desktop.exe");
   const mcpPath = join(root, "target", "package-build", "release", "todolist-mcp.exe");
   if (verifyExecutables) {
+    const coordinatorPath = join(root, "target", "package-build", "release", "todolist-install-coordinator.exe");
+    const coordinator = await readFile(coordinatorPath);
+    const embedded = await readFile(join(root, "src-tauri", "binaries", "todolist-install-coordinator-x86_64-pc-windows-msvc.exe"));
+    assert.ok(embedded.equals(coordinator), "The staged installer helper does not match the release build");
+    assert.equal(readPeSubsystem(coordinator, "Installer coordinator"), 3, "Installer coordinator must use the console subsystem");
     const desktop = await readFile(desktopPath);
     const mcp = await readFile(mcpPath);
     assert.equal(readPeSubsystem(desktop, "Desktop executable"), 2, "Desktop executable must use the Windows GUI subsystem");
     assert.equal(readPeSubsystem(mcp, "MCP executable"), 3, "MCP executable must use the console subsystem");
-    for (const [content, label] of [[contents[installerName], installerName], [desktop, basename(desktopPath)], [mcp, basename(mcpPath)]]) {
+    for (const [content, label] of [[contents[installerName], installerName], [desktop, basename(desktopPath)], [mcp, basename(mcpPath)], [coordinator, basename(coordinatorPath)]]) {
       assertNoPrivateBuildPath(content, label);
     }
-    runIdentityChecks(desktopPath, mcpPath, version);
+    runIdentityChecks(coordinatorPath, mcpPath, version);
   }
 
   const artifacts = await Promise.all(publicAssetNames.map(async (name) => {

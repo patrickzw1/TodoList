@@ -1,5 +1,44 @@
 # MVP verification and remaining work
 
+## Windows startup and regression checks for v0.2.29
+
+On 2026-12-31, two optimized Windows development builds were launched against the same isolated SQLite fixtures. The baseline was the v0.2.28 working tree with the sidebar and native installer changes already applied. Each fixture had 12 projects, long task descriptions and 20 activity entries per task. The snapshots were 694,195 and 11,641,978 bytes. Each process had to report the expected task count and workspace version 11.
+
+For each size, the builds alternated launch order in six pairs. The table shows medians for the five pairs after warm-up. The first pair varied in both directions (180 tasks, 639 to 803 ms and 3,000 tasks, 890 to 641 ms), so this run makes no cold-start claim. Startup runs from process launch to the frontend `workspace_applied` event. The read column uses the backend `load_workspace` diagnostic. These timings exclude the subsequent paint and use no daily data or real client configuration.
+
+| Tasks | Startup before | Startup after | Read before | Read after |
+| ---: | ---: | ---: | ---: | ---: |
+| 180 | 532 ms | 479 ms | 7 ms | 5 ms |
+| 3,000 | 842 ms | 678 ms | 99 ms | 44 ms |
+
+A second SQLite client reopened an initialized store while a writer held an uncommitted change. It read the committed sync epoch and skipped the empty file cleanup queue. Browser checks held all four simulated AI client responses until the board was usable. Late success and failure responses left the newer integration page result intact. The MCP build check ran once across two visits to Settings.
+
+The v0.2.29 candidate passed 207 Rust tests, 151 Node tests, TypeScript checking and Rust formatting. The isolated NSIS package, hook and coordinator tests below passed with the same local tool setup. A separate component identity test initially hit a Windows file lock while replacing a just-executed test copy. It passed with separate temporary directories for each case. Testing did not include the reported antivirus product.
+
+## Native Windows installer checks
+
+Run the commands from the repository root in order. If a machine uses a local build queue, wrap each command there and preserve the npm argument separator. Use an unused development target if an existing development binary is in use. The test package uses `app.todolist.desktop.installer-acceptance`, with updater publication disabled. Never use a daily installer as the test fixture.
+
+```powershell
+$env:CARGO_TARGET_DIR = Join-Path (Get-Location) 'target/installer-acceptance'
+npm.cmd run build:desktop -- --ci --config src-tauri/tauri.installer-acceptance.conf.json --bundles nsis
+npm.cmd run test:installer-hooks
+$fixture = Get-ChildItem -LiteralPath "$env:CARGO_TARGET_DIR/release/bundle/nsis" -Filter 'TodoList Installer Acceptance_*-setup.exe' | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+npm.cmd run test:installer-built -- $fixture.FullName
+$env:CARGO_TARGET_DIR = Join-Path (Get-Location) 'target/development'
+npm.cmd run build:desktop -- --ci --no-bundle
+cargo.exe build --locked -p todolist-installer --features acceptance --target-dir target/development
+npm.cmd run test:installer-coordinator
+```
+
+The hook test compiles a no-registration NSIS harness with real payloads. It checks that the desktop cleanup process waits on the installer PID, the updater cache and NSIS stage disappear, and injected failure restores both originals with exactly one recorded Explorer action. The full test only runs the dedicated test bundle in an isolated directory. The coordinator test uses a development GUI/MCP pair from `CARGO_TARGET_DIR` and a separate debug coordinator. Test-only process fixtures and diagnostics require the Cargo acceptance feature. The release verifier rejects that feature in the production coordinator.
+
+### Local verification on 2026-12-31
+
+The v0.2.28 working tree passed 203 Rust tests and 149 Node tests. The isolated Windows package passed silent install and uninstall, process isolation, failure rollback and cleanup after installer exit. A simulated interruption between the previous installer's verification and commit also preserved both original components on the next attempt. The recovery tests cover stale, matching, prerelease, invalid and newer installer versions. [Sidebar screenshots and browser checks](design/day-planning-2026-12-26/index.html#project-tasks-2026-12-31) use synthetic tasks.
+
+The CLI's NSIS 3.11 download was incomplete. This run used the existing NSIS 3.13 and the checked Tauri utility plugin in the acceptance target's private tools directory with `bundle.useLocalToolsDir` enabled for that build only. The daily installation, public updater and the reported antivirus product were outside this test.
+
 ## MCP activity output reduction — 2026-09-09
 
 - 66 Rust tests, 62 frontend integration tests and 4 build-channel checks passed, together with TypeScript checking, Rust formatting and diff checks. The MCP subset includes discovery/schema, ordinary list/get/create/replay/update/conflict projections, history default and limit boundaries, newest-first paging, empty/missing/cross-task/stale cursor handling and 100-entry truncation coverage.

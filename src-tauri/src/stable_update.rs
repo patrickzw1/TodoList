@@ -180,7 +180,7 @@ fn remaining_timeout(started: Instant) -> Result<Duration, String> {
         .ok_or_else(|| "版本检查失败：检查更新超时，请稍后重试。".into())
 }
 
-fn stable_version(tag: &str) -> Option<Version> {
+pub(super) fn stable_version(tag: &str) -> Option<Version> {
     let version = Version::parse(tag.strip_prefix('v').unwrap_or(tag)).ok()?;
     (version.pre.is_empty() && version.build.is_empty()).then_some(version)
 }

@@ -82,19 +82,21 @@ export function findDuplicate(workspace: Workspace, projectId: string, title: st
     && task.projectId === projectId && normalizedTitle(task.title) === key);
 }
 
+export type SidebarTask = { task: Task; updated: string | null; time: number };
+
 export function recentByProject(tasks: Task[]) {
-  const grouped = new Map<string, { task: Task; updated: string | null; time: number }[]>();
+  const grouped = new Map<string, SidebarTask[]>();
   for (const task of tasks) {
-    if (task.archived || task.status === "done") continue;
+    if (task.archived) continue;
     const { updatedAt, createdAt } = taskAuditTimes(task);
     const updated = updatedAt ?? createdAt;
-    const time = updated ? Date.parse(updated) : 0;
+    const item = { task, updated, time: updated ? Date.parse(updated) : 0 };
     const list = grouped.get(task.projectId);
-    if (!list) grouped.set(task.projectId, [{ task, updated, time }]);
-    else if (time > list[0].time) {
-      list[1] = list[0];
-      list[0] = { task, updated, time };
-    } else if (!list[1] || time > list[1].time) list[1] = { task, updated, time };
+    if (list) list.push(item);
+    else grouped.set(task.projectId, [item]);
+  }
+  for (const list of grouped.values()) {
+    list.sort((a, b) => Number(a.task.status === "done") - Number(b.task.status === "done") || b.time - a.time);
   }
   return grouped;
 }

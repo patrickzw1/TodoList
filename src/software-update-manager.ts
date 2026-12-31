@@ -81,6 +81,7 @@ export function createSoftwareUpdateManager(runtime: SoftwareUpdateRuntime) {
   let disposed = false;
   let initialized = false;
   let checkInFlight: Promise<void> | null = null;
+  let componentCheck: Promise<void> | null = null;
   let availableUpdate: ManagedSoftwareUpdate | null = null;
   let snapshot: SoftwareUpdateSnapshot = {
     desktop: runtime.desktop,
@@ -182,13 +183,26 @@ export function createSoftwareUpdateManager(runtime: SoftwareUpdateRuntime) {
     if (initialized || disposed) return;
     initialized = true;
     if (!runtime.desktop) return;
-    const [version, componentStatus, recovery] = await Promise.all([
+    const [version, recovery] = await Promise.all([
       runtime.getCurrentVersion?.().catch(() => runtime.buildVersion) ?? runtime.buildVersion,
-      runtime.getComponentStatus?.().catch(() => null) ?? null,
       runtime.getRecovery?.().catch(() => null) ?? null,
     ]);
-    publish({ currentVersion: version, componentStatus, recovery });
+    publish({ currentVersion: version, recovery });
     await checkIfStale();
+  };
+
+  // Only the Settings card needs this check. It starts a separate MCP process.
+  const loadComponentStatus = () => {
+    if (disposed || !runtime.desktop || !runtime.getComponentStatus || snapshot.componentStatus) {
+      return Promise.resolve();
+    }
+    if (!componentCheck) {
+      componentCheck = runtime.getComponentStatus()
+        .then((componentStatus) => { publish({ componentStatus }); })
+        .catch(() => { /* A later visit to Settings can retry. */ })
+        .finally(() => { componentCheck = null; });
+    }
+    return componentCheck;
   };
 
   const downloadAndInstall = async () => {
@@ -289,6 +303,7 @@ export function createSoftwareUpdateManager(runtime: SoftwareUpdateRuntime) {
       return () => { listeners.delete(listener); };
     },
     initialize,
+    loadComponentStatus,
     checkForUpdate,
     checkIfStale,
     downloadAndInstall,

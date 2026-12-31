@@ -34,6 +34,46 @@ pub struct OptionalMutationResult {
     pub changed: bool,
 }
 
+// This projection skips descriptions, history and attachments instead of building
+// a second full JSON tree just to distinguish absent fields from explicit nulls.
+fn restore_legacy_times(payload: &str, workspace: &mut Workspace) -> Result<(), String> {
+    use serde::{de::IgnoredAny, Deserialize, Deserializer};
+
+    fn present<'de, D: Deserializer<'de>>(input: D) -> Result<bool, D::Error> {
+        IgnoredAny::deserialize(input).map(|_| true)
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct AuditFields {
+        #[serde(default, deserialize_with = "present")]
+        created_at: bool,
+        #[serde(default, deserialize_with = "present")]
+        updated_at: bool,
+    }
+    #[derive(Deserialize)]
+    struct Fields {
+        tasks: Vec<AuditFields>,
+    }
+
+    let fields: Fields = serde_json::from_str(payload).map_err(|error| error.to_string())?;
+    for (task, known) in workspace.tasks.iter_mut().zip(fields.tasks) {
+        if known.created_at && known.updated_at {
+            continue;
+        }
+        let keep_created_null = known.created_at && task.created_at.is_none();
+        let keep_updated_null = known.updated_at && task.updated_at.is_none();
+        task.backfill_audit_times();
+        if keep_created_null {
+            task.created_at = None;
+        }
+        if keep_updated_null {
+            task.updated_at = None;
+        }
+    }
+    Ok(())
+}
+
 impl SqliteTaskStore {
     fn reconcile_task_times(updated: &mut Workspace, previous: Option<&Workspace>) {
         let now = chrono::Utc::now().to_rfc3339();
@@ -452,6 +492,11 @@ impl SqliteTaskStore {
     /// are not cleanup candidates. Re-read under a write lock across processes.
     pub fn cleanup_managed_files(&self) -> Result<(), String> {
         let mut connection = self.connection()?;
+        // Most launches and saves have no queued removals. Keep that case read-only.
+        // A writer queuing new work runs cleanup after its own commit.
+        if !Self::cleanup_pending(&connection)? {
+            return Ok(());
+        }
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|error| error.to_string())?;
@@ -494,7 +539,11 @@ impl SqliteTaskStore {
 
     /// A successful cleanup pass may retain files held open by another process.
     pub fn managed_file_cleanup_pending(&self) -> Result<bool, String> {
-        self.connection()?
+        Self::cleanup_pending(&self.connection()?)
+    }
+
+    fn cleanup_pending(connection: &Connection) -> Result<bool, String> {
+        connection
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM managed_file_cleanup)",
                 [],
@@ -527,34 +576,16 @@ impl SqliteTaskStore {
             .map_err(|error| error.to_string())?;
         payload
             .map(|value| {
-                let raw: serde_json::Value =
-                    serde_json::from_str(&value).map_err(|error| error.to_string())?;
-                let missing: Vec<_> = raw["tasks"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|task| {
-                        (
-                            task.get("createdAt").is_none(),
-                            task.get("updatedAt").is_none(),
-                        )
-                    })
-                    .collect();
                 let mut workspace: Workspace =
-                    serde_json::from_value(raw).map_err(|error| error.to_string())?;
-                for (task, (created_missing, updated_missing)) in
-                    workspace.tasks.iter_mut().zip(missing)
+                    serde_json::from_str(&value).map_err(|error| error.to_string())?;
+                // An absent field in an old snapshot can be recovered from activity.
+                // An explicit null, even alongside a missing field, must stay unknown.
+                if workspace
+                    .tasks
+                    .iter()
+                    .any(|task| task.created_at.is_none() || task.updated_at.is_none())
                 {
-                    if created_missing || updated_missing {
-                        let mut recovered = task.clone();
-                        recovered.backfill_audit_times();
-                        if created_missing {
-                            task.created_at = recovered.created_at;
-                        }
-                        if updated_missing {
-                            task.updated_at = recovered.updated_at;
-                        }
-                    }
+                    restore_legacy_times(&value, &mut workspace)?;
                 }
                 workspace.trim_activity();
                 workspace.backfill_completed_at();
@@ -890,6 +921,87 @@ impl SqliteTaskStore {
 mod tests {
     use super::*;
     use task_core::{ActivityItem, Priority, Project, Task, TaskStatus, MAX_TASK_ACTIVITY_ITEMS};
+
+    #[test]
+    fn empty_cleanup_queue_needs_no_snapshot_but_pending_cleanup_checks_references() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteTaskStore::open(dir.path().join("cleanup.sqlite")).unwrap();
+        let db = store.connection().unwrap();
+        // A broken snapshot makes any accidental full read observable.
+        db.execute(
+            "INSERT INTO workspace_snapshot VALUES (1, 1, 'broken', 0)",
+            [],
+        )
+        .unwrap();
+        assert!(store.load_workspace().is_err());
+        store.cleanup_managed_files().unwrap();
+        db.execute("INSERT INTO managed_file_cleanup VALUES ('keep.txt')", [])
+            .unwrap();
+        assert!(store.cleanup_managed_files().is_err());
+        assert!(store.managed_file_cleanup_pending().unwrap());
+        assert!(store.load_workspace().is_err());
+    }
+
+    #[test]
+    fn load_preserves_explicit_null_times_and_recovers_only_omitted_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteTaskStore::open(dir.path().join("times.sqlite")).unwrap();
+        let created = "2026-12-01T10:00:00+08:00";
+        let updated = "2026-12-02T10:00:00+08:00";
+        let mut task = serde_json::json!({
+            "id":"old","projectId":"p","title":"old","description":"","status":"todo",
+            "priority":"medium","dueLabel":"","dueDate":"9999-12-31","tags":[],
+            "source":"user","pinned":false,"version":2,"subtasks":[],"dependencies":[],
+            "acceptanceCriteria":["legacy"],"activity":[
+                {"id":"create","actor":"user","action":"创建任务","at":created},
+                {"id":"edit","actor":"user","action":"编辑任务","at":updated}
+            ]
+        });
+        let mut tasks = vec![task.clone()];
+        task["id"] = "no-create".into();
+        task["createdAt"] = serde_json::Value::Null;
+        tasks.push(task.clone());
+        task["id"] = "explicit".into();
+        task["updatedAt"] = serde_json::Value::Null;
+        tasks.push(task.clone());
+        task["id"] = "no-update".into();
+        task.as_object_mut().unwrap().remove("createdAt");
+        tasks.push(task.clone());
+        task["id"] = "known".into();
+        task["createdAt"] = "2026-11-20T13:00:00Z".into();
+        task["updatedAt"] = "2026-11-23T08:00:00Z".into();
+        tasks.push(task);
+        let value = serde_json::json!({
+            "version":4, "projects":[{"id":"p","name":"P","color":"#123456"}], "tasks":tasks
+        });
+        store
+            .connection()
+            .unwrap()
+            .execute(
+                "INSERT INTO workspace_snapshot VALUES (1,4,?1,0)",
+                [value.to_string()],
+            )
+            .unwrap();
+        let workspace = store.load_workspace().unwrap().unwrap();
+        assert_eq!(workspace.tasks.len(), 5);
+        let times = workspace
+            .tasks
+            .iter()
+            .map(|t| (t.created_at.as_deref(), t.updated_at.as_deref()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            times,
+            [
+                (Some(created), Some(updated)),
+                (None, Some(updated)),
+                (None, None),
+                (Some(created), None),
+                (Some("2026-11-20T13:00:00Z"), Some("2026-11-23T08:00:00Z"))
+            ]
+        );
+        assert_eq!(workspace.tasks[0].acceptance_criteria[0].title, "legacy");
+        assert_eq!(store.load_workspace_version().unwrap(), Some(4));
+    }
 
     #[test]
     fn sticky_order_survives_legacy_load_restart_and_pin_lifecycle() {

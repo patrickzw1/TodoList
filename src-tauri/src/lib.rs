@@ -70,7 +70,7 @@ fn storage_diagnostics(state: tauri::State<'_, AppState>) -> Result<StorageDiagn
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn load_workspace(state: tauri::State<'_, AppState>) -> Result<Option<Workspace>, String> {
     let started = Instant::now();
     state
@@ -262,11 +262,7 @@ fn open_logs_directory(state: tauri::State<'_, AppState>) -> Result<(), String> 
     }
     #[cfg(windows)]
     {
-        std::process::Command::new("explorer.exe")
-            .arg(&directory)
-            .spawn()
-            .map_err(|_| "无法打开日志目录".to_string())?;
-        Ok(())
+        todolist_installer::shell::open(&directory)
     }
     #[cfg(not(windows))]
     {
@@ -340,23 +336,24 @@ pub fn run() {
                         .error(&error.to_string()),
                 )
             })?;
-            if let Err(error) = store.cleanup_managed_files() {
-                logger
-                    .record(Record::new("cleanup_failed", "managed_files", "error").error(&error));
-                eprintln!("Could not finish pending managed file cleanup: {error}");
-            }
-            update_download::cleanup_installed(app.handle());
-            if let Err(error) = update_recovery::cleanup_expired_update_attempts(app.handle()) {
-                logger.record(
-                    Record::new("cleanup_failed", "update_attempts", "error").error(&error),
-                );
-                eprintln!("Could not clean expired TodoList update attempts: {error}");
-            }
             app.manage(AppState {
                 store,
                 database_path,
                 managed_files_root,
                 logger: logger.clone(),
+            });
+            // Cleanup rechecks references under SQLite's write lock. The window can
+            // load the committed snapshot while a previous cleanup is retried.
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let state = handle.state::<AppState>();
+                if let Err(error) = state.store.cleanup_managed_files() {
+                    state.logger.record(
+                        Record::new("cleanup_failed", "managed_files", "error").error(&error),
+                    );
+                    eprintln!("Could not finish pending managed file cleanup: {error}");
+                }
+                update_download::cleanup_installed(&handle);
             });
             logger.record(Record::new("startup", "gui", "ready"));
             Ok(())
